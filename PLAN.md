@@ -3,12 +3,9 @@
 ## Status
 
 The v8 implementation is code-complete. The automated smoke and syntax checks
-pass. The focused order self-test also passes in After Effects 26.3. The first
-comprehensive host run passed 55 of 58 cases; its three failures exposed two
-AE scripting-harness assumptions (trailing zeroes on 2D values and invalidated
-property wrappers after Effect Controls change), which are corrected pending a
-rerun. Final acceptance still requires that rerun and the manual panel
-checklist below.
+pass. Both in-app self-tests pass in After Effects 26.3: 58 of 58 comprehensive
+tests and 9 of 9 focused order tests. Final acceptance now requires only the
+manual panel checklist below.
 
 The implementation agent must read `AGENTS.md`, this plan, `README.md`,
 `Cascade.jsx`, and every file under `tests/` before changing behavior. Keep
@@ -426,8 +423,9 @@ Bake and Remove support v8 rigs only.
    the automated suites.
 7. [x] Update README and AGENTS.md and remove dead helpers without unrelated
    reformatting.
-8. [ ] Run both in-app tests and the manual After Effects checklist. Automated
-   validation and repository backup are part of the implementation handoff.
+8. [x] Run automated validation and both in-app After Effects self-tests, then
+   commit and push the verified implementation.
+9. [ ] Complete the manual After Effects panel checklist.
 
 ## Automated acceptance matrix
 
