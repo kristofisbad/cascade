@@ -1,20 +1,18 @@
 // Run via File > Scripts > Run Script File...
 // Or place in Support Files/Scripts/ScriptUI Panels and restart After Effects.
-// Cascade v7
+// Cascade v8
 
 (function Cascade(thisObj) {
 
     // ========== CONSTANTS ==========
 
     var PANEL_NAME = "Cascade";
-    var EXPRESSION_PREFIX = "// Cascade:";
-    var EXPRESSION_TAG = "// Cascade:v7";
-    var LEGACY_EXPRESSION_PREFIX = "// StaggeredWaveAnimator:";
-    var RIG_LINE_PREFIX = "CascadeRig:v7;";
+    var EXPRESSION_TAG = "// Cascade:v8";
+    var RIG_LINE_PREFIX = "CascadeRig:v8;";
     var CONTROL_NAME = "Cascade Controls";
     var LINK_NAME = "Cascade Link";
-    var ANIMATION_NAME = "Animation";
-    var DELAY_NAME = "Delay between layers";
+    var ANIMATION_NAME = "Progress";
+    var DELAY_NAME = "Delay";
     var DEFAULT_DELAY_FRAMES = 4;
     var DEFAULT_DURATION = 1.0;
     var MAX_BAKE_SAMPLES = 20000;
@@ -22,9 +20,9 @@
 
     var PROPERTY_DEFS = [
         {
-            id: "position",
-            label: "Position",
-            effectName: "Position distance",
+            id: "y",
+            label: "Y",
+            effectName: "Y",
             effectMatchName: "ADBE Slider Control",
             defaultAmount: 50,
             tolerance: 0.1
@@ -55,13 +53,12 @@
         }
     ];
 
-    var ORDER_LABELS = [
-        "Left to right",
-        "Right to left",
-        "Layer order",
-        "Center first",
-        "Edges first",
-        "Random"
+    var ORDER_DEFS = [
+        { id: "left", label: "Left \u2192 Right" },
+        { id: "right", label: "Right \u2192 Left" },
+        { id: "center", label: "Center \u2192 Out" },
+        { id: "edges", label: "Edges \u2192 In" },
+        { id: "random", label: "Random" }
     ];
 
     // ========== GENERAL HELPERS ==========
@@ -96,12 +93,6 @@
         return result;
     }
 
-    function wrapIndex(index, length) {
-        if (length <= 0) return 0;
-        var wrapped = index % length;
-        return wrapped < 0 ? wrapped + length : wrapped;
-    }
-
     function numberLiteral(value) {
         if (Math.abs(value) < 0.0000001) value = 0;
         return String(Math.round(value * 1000000) / 1000000);
@@ -132,6 +123,36 @@
             if (checkboxes[i].value) ids.push(PROPERTY_DEFS[i].id);
         }
         return ids;
+    }
+
+    function orderIndex(id) {
+        for (var i = 0; i < ORDER_DEFS.length; i++) {
+            if (ORDER_DEFS[i].id === id) return i;
+        }
+        return 0;
+    }
+
+    function validateOrderId(id) {
+        for (var i = 0; i < ORDER_DEFS.length; i++) {
+            if (ORDER_DEFS[i].id === id) return;
+        }
+        throw new Error("Choose a valid Cascade order.");
+    }
+
+    function normalizedPropertyIds(ids) {
+        var result = [];
+        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
+            if (arrayIndexOf(ids, PROPERTY_DEFS[i].id) !== -1) {
+                result.push(PROPERTY_DEFS[i].id);
+            }
+        }
+        return result;
+    }
+
+    function validatePropertyIds(ids) {
+        for (var i = 0; i < ids.length; i++) {
+            if (!propertyDef(ids[i])) throw new Error("Unknown Cascade property: " + ids[i] + ".");
+        }
     }
 
     // ========== OWNERSHIP METADATA ==========
@@ -198,8 +219,7 @@
     function expressionIsOurs(property) {
         try {
             var expression = String(property.expression || "");
-            return expression.indexOf(EXPRESSION_PREFIX) === 0 ||
-                expression.indexOf(LEGACY_EXPRESSION_PREFIX) === 0;
+            return expression.indexOf(EXPRESSION_TAG + ":") === 0;
         } catch (error) {
             return false;
         }
@@ -256,13 +276,13 @@
         if (!transform) return null;
         var property = null;
         try {
-            if (kind === "position") {
+            if (kind === "y") {
                 property = transform.property("ADBE Position");
                 if (property && property.isSeparationLeader && property.dimensionsSeparated) {
                     property = property.getSeparationFollower(1);
-                    return property ? { property: property, outputKind: "positionScalar" } : null;
+                    return property ? { property: property, outputKind: "yScalar" } : null;
                 }
-                return property ? { property: property, outputKind: "positionVector" } : null;
+                return property ? { property: property, outputKind: "yVector" } : null;
             }
             if (kind === "scale") property = transform.property("ADBE Scale");
             else if (kind === "rotation") property = transform.property("ADBE Rotate Z");
@@ -462,11 +482,13 @@
     // ========== EXPRESSION GENERATION ==========
 
     function expressionOutput(outputKind) {
-        if (outputKind === "positionScalar") return "base - amount * motion;";
-        if (outputKind === "positionVector") {
-            return "base.length > 2 ? base - [0, amount * motion, 0] : base - [0, amount * motion];";
+        if (outputKind === "yScalar") return "base - amount * motion;";
+        if (outputKind === "yVector") {
+            return "[base[0], base[1] - amount * motion];";
         }
-        if (outputKind === "scale") return "base * (1 + amount * motion / 100);";
+        if (outputKind === "scale") {
+            return "[base[0] * (1 + amount * motion / 100), base[1] * (1 + amount * motion / 100)];";
+        }
         if (outputKind === "rotation") return "base + amount * motion;";
         if (outputKind === "opacity") return "Math.max(0, Math.min(100, base + amount * motion));";
         return "base;";
@@ -602,46 +624,46 @@
         return pointEntryIndex(first) - pointEntryIndex(second);
     }
 
-    function sortPointEntries(entries, orderIndex) {
+    function sortPointEntries(entries, orderId) {
         var sorted = copyArray(entries);
         var center = pointBoundsCenter(sorted);
         sorted.sort(function (first, second) {
-            if (orderIndex === 2 || orderIndex === 5) {
+            if (orderId === "random") {
                 return pointEntryIndex(first) - pointEntryIndex(second);
             }
-            if (orderIndex === 3 || orderIndex === 4) {
+            if (orderId === "center" || orderId === "edges") {
                 var distanceDifference = pointDistanceSquared(first, center) -
                     pointDistanceSquared(second, center);
-                if (orderIndex === 4) distanceDifference = -distanceDifference;
+                if (orderId === "edges") distanceDifference = -distanceDifference;
                 if (Math.abs(distanceDifference) > 0.0001) return distanceDifference;
                 return pointTieBreak(first, second);
             }
             var xDifference = first.x - second.x;
-            if (orderIndex === 1) xDifference = -xDifference;
+            if (orderId === "right") xDifference = -xDifference;
             if (Math.abs(xDifference) > 0.0001) return xDifference;
             return pointTieBreak(first, second);
         });
         return sorted;
     }
 
-    function sortLayers(comp, layers, orderIndex) {
+    function sortLayers(comp, layers, orderId) {
         var entries = [];
         for (var i = 0; i < layers.length; i++) {
-            var point = orderIndex === 2 || orderIndex === 5 ? [0, 0] :
+            var point = orderId === "random" ? [0, 0] :
                 layerVisualCenter(comp, layers[i]);
             entries.push({ layer: layers[i], x: point[0], y: point[1] });
         }
-        var sortedEntries = sortPointEntries(entries, orderIndex);
+        var sortedEntries = sortPointEntries(entries, orderId);
         var sortedLayers = [];
         for (i = 0; i < sortedEntries.length; i++) sortedLayers.push(sortedEntries[i].layer);
         return sortedLayers;
     }
 
-    function stepIndexes(count, orderIndex) {
+    function stepIndexes(count, orderId) {
         var steps = [];
         var i;
         for (i = 0; i < count; i++) steps.push(i);
-        if (orderIndex === 5 && steps.length > 1) {
+        if (orderId === "random" && steps.length > 1) {
             for (i = steps.length - 1; i > 0; i--) {
                 var randomIndex = Math.floor(Math.random() * (i + 1));
                 var temporary = steps[i];
@@ -652,10 +674,10 @@
         return steps;
     }
 
-    function orderPlan(comp, layers, orderIndex, preservedSteps) {
-        var sorted = sortLayers(comp, layers, orderIndex);
+    function orderPlan(comp, layers, orderId, preservedSteps) {
+        var sorted = sortLayers(comp, layers, orderId);
         var steps;
-        if (orderIndex === 5 && preservedSteps) {
+        if (orderId === "random" && preservedSteps) {
             steps = [];
             var complete = true;
             var seenSteps = {};
@@ -670,9 +692,9 @@
                 steps.push(preserved);
                 seenSteps[String(preserved)] = true;
             }
-            if (!complete) steps = stepIndexes(sorted.length, orderIndex);
+            if (!complete) steps = stepIndexes(sorted.length, orderId);
         } else {
-            steps = stepIndexes(sorted.length, orderIndex);
+            steps = stepIndexes(sorted.length, orderId);
         }
         var maxStep = 0;
         for (var i = 0; i < steps.length; i++) maxStep = Math.max(maxStep, steps[i]);
@@ -728,30 +750,14 @@
         return members;
     }
 
-    function selectedLegacyLayers(comp) {
-        var result = [];
-        var layers = comp.selectedLayers;
-        for (var i = 0; i < layers.length; i++) {
-            var legacy = false;
-            for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-                var descriptor = targetDescriptor(layers[i], PROPERTY_DEFS[p].id);
-                if (descriptor && expressionIsOurs(descriptor.property) &&
-                        !expressionInstanceId(descriptor.property.expression)) {
-                    legacy = true;
-                    break;
-                }
-            }
-            if (legacy) result.push(layers[i]);
-        }
-        return result;
-    }
-
     function selectionContext(comp) {
         if (!comp || !(comp instanceof CompItem)) return { mode: "none", count: 0 };
         var selected = comp.selectedLayers;
         var ids = [];
         var unrigged = 0;
+        var has3D = false;
         for (var i = 0; i < selected.length; i++) {
+            if (selected[i].threeDLayer) has3D = true;
             var id = layerRigId(selected[i]);
             if (id) {
                 if (arrayIndexOf(ids, id) === -1) ids.push(id);
@@ -765,9 +771,7 @@
         if (ids.length === 1) {
             return { mode: "rig", count: selected.length, instanceId: ids[0] };
         }
-        var legacy = selectedLegacyLayers(comp);
-        if (legacy.length > 0) return { mode: "legacy", count: legacy.length };
-        return { mode: "new", count: selected.length };
+        return { mode: "new", count: selected.length, has3D: has3D };
     }
 
     function contextSignature(comp, context) {
@@ -775,7 +779,17 @@
         text += "|" + context.mode + "|" + (context.instanceId || "") + "|";
         if (comp && comp instanceof CompItem) {
             var selected = comp.selectedLayers;
-            for (var i = 0; i < selected.length; i++) text += selected[i].index + ",";
+            for (var i = 0; i < selected.length; i++) {
+                text += selected[i].index + ":" + (selected[i].threeDLayer ? "3" : "2") + ",";
+            }
+            if (context.mode === "rig") {
+                text += "|c" + findControllers(comp, context.instanceId).length;
+                var members = findRigMembers(comp, context.instanceId);
+                text += "|m" + members.length + ":";
+                for (i = 0; i < members.length; i++) {
+                    text += members[i].index + (members[i].threeDLayer ? "3" : "2") + ",";
+                }
+            }
         }
         return text;
     }
@@ -790,7 +804,7 @@
         } catch (error) {}
     }
 
-    function createController(comp, instanceId, propertyIds, loop, orderIndex) {
+    function createController(comp, instanceId, propertyIds, loop, orderId) {
         var controller = null;
         try {
             controller = comp.layers.addShape();
@@ -814,8 +828,11 @@
                 "ADBE Slider Control",
                 DELAY_NAME
             ).property(1).setValue(DEFAULT_DELAY_FRAMES);
-            for (var i = 0; i < propertyIds.length; i++) {
-                var definition = propertyDef(propertyIds[i]);
+            validateOrderId(orderId);
+            validatePropertyIds(propertyIds);
+            for (var i = 0; i < PROPERTY_DEFS.length; i++) {
+                var definition = PROPERTY_DEFS[i];
+                if (arrayIndexOf(propertyIds, definition.id) === -1) continue;
                 addNamedEffect(
                     controller,
                     definition.effectMatchName,
@@ -826,7 +843,7 @@
                 id: instanceId,
                 role: "controller",
                 loop: loop,
-                order: orderIndex,
+                order: orderId,
                 props: propertyIds
             });
             return controller;
@@ -851,13 +868,46 @@
                 .property(1).setValue(DEFAULT_DELAY_FRAMES);
             addedNames.push(DELAY_NAME);
         }
-        for (var i = 0; i < propertyIds.length; i++) {
-            var definition = propertyDef(propertyIds[i]);
+        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
+            var definition = PROPERTY_DEFS[i];
+            if (arrayIndexOf(propertyIds, definition.id) === -1) continue;
             if (!findEffect(controller, definition.effectName, definition.effectMatchName)) {
                 addNamedEffect(controller, definition.effectMatchName, definition.effectName)
                     .property(1).setValue(definition.defaultAmount);
                 addedNames.push(definition.effectName);
             }
+        }
+    }
+
+    function orderControllerEffects(controller, propertyIds) {
+        var names = [ANIMATION_NAME, DELAY_NAME];
+        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
+            if (arrayIndexOf(propertyIds, PROPERTY_DEFS[i].id) !== -1) {
+                names.push(PROPERTY_DEFS[i].effectName);
+            }
+        }
+        for (i = 0; i < names.length; i++) {
+            var effect = findUniqueEffect(controller, names[i], null);
+            if (!effect) throw new Error("Cascade Controls is incomplete.");
+            if (effect.propertyIndex !== i + 1) effect.moveTo(i + 1);
+        }
+    }
+
+    function controllerEffectSnapshot(controller) {
+        var snapshot = [];
+        var effects = effectsGroup(controller);
+        if (!effects) return snapshot;
+        for (var i = 1; i <= effects.numProperties; i++) {
+            snapshot.push(effects.property(i));
+        }
+        return snapshot;
+    }
+
+    function restoreControllerEffectOrder(snapshot) {
+        for (var i = 0; i < snapshot.length; i++) {
+            try {
+                if (snapshot[i].propertyIndex !== i + 1) snapshot[i].moveTo(i + 1);
+            } catch (error) {}
         }
     }
 
@@ -922,6 +972,7 @@
         if (!layers || layers.length < 2) throw new Error("Select at least 2 layers.");
         if (propertyIds.length === 0) throw new Error("Choose at least one property to animate.");
         for (var i = 0; i < layers.length; i++) {
+            if (layers[i].threeDLayer) throw new Error("3D is unsupported.");
             if (layers[i].locked) throw new Error(layers[i].name + " is locked.");
             var effects = effectsGroup(layers[i]);
             if (!effects || !effects.canAddProperty("ADBE Layer Control")) {
@@ -962,6 +1013,60 @@
         }
     }
 
+    function validateBakeRig(comp, instanceId) {
+        var controllers = findControllers(comp, instanceId);
+        var members = findRigMembers(comp, instanceId);
+        if (controllers.length !== 1 || members.length < 1) {
+            throw new Error("Rig is incomplete.");
+        }
+        var controller = controllers[0];
+        var controllerData = parseRigLine(controller.comment);
+        if (!controllerData || controllerData.role !== "controller") {
+            throw new Error("Rig is incomplete.");
+        }
+        validateUpdateControlIdentity(controller, members, instanceId);
+        var progress = findUniqueEffect(controller, ANIMATION_NAME, "ADBE Slider Control");
+        if (!progress || progress.property(1).numKeys < 2 ||
+                !findUniqueEffect(controller, DELAY_NAME, "ADBE Slider Control")) {
+            throw new Error("Rig is incomplete.");
+        }
+        var propertyIds = currentRigPropertyIds(members, instanceId);
+        if (propertyIds.length < 1) throw new Error("Rig is incomplete.");
+        for (var p = 0; p < propertyIds.length; p++) {
+            var definition = propertyDef(propertyIds[p]);
+            if (!findUniqueEffect(controller, definition.effectName, definition.effectMatchName)) {
+                throw new Error("Rig is incomplete.");
+            }
+        }
+        for (var i = 0; i < members.length; i++) {
+            if (members[i].threeDLayer) throw new Error("3D is unsupported.");
+            var data = parseRigLine(members[i].comment);
+            if (!data || data.id !== instanceId || data.role !== "target" || !data.link) {
+                throw new Error("Rig is incomplete.");
+            }
+            var link = findUniqueEffect(members[i], data.link, "ADBE Layer Control");
+            if (!link) throw new Error("Rig is incomplete.");
+            var linkProperty = link.property(1);
+            if (linkProperty.numKeys > 0 || String(linkProperty.expression || "") !== "") {
+                throw new Error("Rig is incomplete.");
+            }
+            var linkedValue = linkProperty.value;
+            var linkedIndex = linkedValue && linkedValue.index ?
+                linkedValue.index : Number(linkedValue);
+            if (linkedIndex !== controller.index) throw new Error("Rig is incomplete.");
+            for (p = 0; p < propertyIds.length; p++) {
+                var descriptor = targetDescriptor(members[i], propertyIds[p]);
+                if (!descriptor || !expressionOwnedBy(
+                        descriptor.property.expression,
+                        instanceId,
+                        propertyIds[p])) {
+                    throw new Error("Rig is incomplete.");
+                }
+            }
+        }
+        return { controller: controller, members: members };
+    }
+
     // ========== CREATE AND UPDATE ==========
 
     function propertySnapshot(layer, propertyId) {
@@ -998,10 +1103,13 @@
         } catch (error) {}
     }
 
-    function createRig(comp, layers, propertyIds, loop, orderIndex) {
+    function createRig(comp, layers, propertyIds, loop, orderId) {
+        validateOrderId(orderId);
+        validatePropertyIds(propertyIds);
+        propertyIds = normalizedPropertyIds(propertyIds);
         validateNewLayers(layers, propertyIds);
         var instanceId = newInstanceId(comp);
-        var plan = orderPlan(comp, layers, orderIndex, null);
+        var plan = orderPlan(comp, layers, orderId, null);
         var snapshots = [];
         var originalComments = [];
         var addedLinks = [];
@@ -1013,7 +1121,7 @@
 
         withUndoGroup("Create Cascade", function () {
             try {
-                controller = createController(comp, instanceId, propertyIds, loop, orderIndex);
+                controller = createController(comp, instanceId, propertyIds, loop, orderId);
                 for (i = 0; i < plan.layers.length; i++) {
                     var layer = plan.layers[i];
                     var linkName = createTargetLink(layer, controller);
@@ -1073,7 +1181,10 @@
         return ids;
     }
 
-    function updateRig(comp, instanceId, propertyIds, loop, orderIndex) {
+    function updateRig(comp, instanceId, propertyIds, loop, orderId) {
+        validateOrderId(orderId);
+        validatePropertyIds(propertyIds);
+        propertyIds = normalizedPropertyIds(propertyIds);
         var controllerCopies = findControllers(comp, instanceId);
         if (controllerCopies.length > 1) {
             throw new Error(
@@ -1095,9 +1206,11 @@
         var addedLinks = [];
         var addedControls = [];
         var controllerComment = String(controller.comment || "");
+        var controllerEffectsBefore = controllerEffectSnapshot(controller);
         var i;
         var p;
         for (i = 0; i < members.length; i++) {
+            if (members[i].threeDLayer) throw new Error("3D is unsupported.");
             if (members[i].locked) throw new Error(members[i].name + " is locked.");
             originalComments.push({ layer: members[i], comment: String(members[i].comment || "") });
             for (p = 0; p < PROPERTY_DEFS.length; p++) snapshots.push(propertySnapshot(members[i], PROPERTY_DEFS[p].id));
@@ -1105,14 +1218,14 @@
         }
         var preservedSteps = null;
         var controllerData = parseRigLine(controller.comment);
-        if (orderIndex === 5 && controllerData && parseInt(controllerData.order, 10) === 5) {
+        if (orderId === "random" && controllerData && controllerData.order === "random") {
             preservedSteps = {};
             for (i = 0; i < members.length; i++) {
                 var memberData = parseRigLine(members[i].comment);
                 if (memberData) preservedSteps[String(members[i].index)] = Number(memberData.step);
             }
         }
-        var plan = orderPlan(comp, members, orderIndex, preservedSteps);
+        var plan = orderPlan(comp, members, orderId, preservedSteps);
 
         withUndoGroup("Update Cascade", function () {
             var controllerWasLocked = controller.locked;
@@ -1156,9 +1269,10 @@
                     id: instanceId,
                     role: "controller",
                     loop: loop,
-                    order: orderIndex,
+                    order: orderId,
                     props: propertyIds
                 });
+                orderControllerEffects(controller, propertyIds);
                 for (p = 0; p < oldPropertyIds.length; p++) {
                     if (arrayIndexOf(propertyIds, oldPropertyIds[p]) === -1) {
                         var oldDefinition = propertyDef(oldPropertyIds[p]);
@@ -1176,6 +1290,7 @@
                     removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, "ADBE Layer Control"));
                 }
                 for (a = 0; a < addedControls.length; a++) removeEffect(findEffect(controller, addedControls[a], null));
+                restoreControllerEffectOrder(controllerEffectsBefore);
                 throw error;
             } finally {
                 try { controller.locked = controllerWasLocked; } catch (lockError) {}
@@ -1305,27 +1420,6 @@
             controlsKept: controlsKept,
             linksKept: linksKept
         };
-    }
-
-    function removeLegacy(layers) {
-        var removed = 0;
-        for (var i = 0; i < layers.length; i++) {
-            var wasLocked = layers[i].locked;
-            try {
-                if (wasLocked) layers[i].locked = false;
-                for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-                    var descriptor = targetDescriptor(layers[i], PROPERTY_DEFS[p].id);
-                    if (descriptor && expressionIsOurs(descriptor.property) &&
-                            !expressionInstanceId(descriptor.property.expression)) {
-                        descriptor.property.expression = "";
-                        removed++;
-                    }
-                }
-            } finally {
-                try { if (wasLocked) layers[i].locked = true; } catch (lockError) {}
-            }
-        }
-        return removed;
     }
 
     // ========== SMART BAKE ==========
@@ -1514,6 +1608,7 @@
     }
 
     function bakePlansForRig(comp, instanceId, times) {
+        validateBakeRig(comp, instanceId);
         var members = findRigMembers(comp, instanceId);
         var plans = [];
         for (var i = 0; i < members.length; i++) {
@@ -1528,21 +1623,6 @@
             }
         }
         if (plans.length === 0) throw new Error("No live Cascade properties were found.");
-        return plans;
-    }
-
-    function legacyBakePlans(layers, times) {
-        var plans = [];
-        for (var i = 0; i < layers.length; i++) {
-            for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-                var descriptor = targetDescriptor(layers[i], PROPERTY_DEFS[p].id);
-                if (descriptor && expressionIsOurs(descriptor.property) &&
-                        !expressionInstanceId(descriptor.property.expression)) {
-                    plans.push(bakeCandidate(descriptor.property, PROPERTY_DEFS[p].id, times));
-                }
-            }
-        }
-        if (plans.length === 0) throw new Error("No legacy Cascade properties were found.");
         return plans;
     }
 
@@ -1593,7 +1673,6 @@
             createController: createController,
             updateRig: updateRig,
             removeRig: removeRig,
-            removeLegacy: removeLegacy,
             findController: findController,
             findRigMembers: findRigMembers,
             layerRigId: layerRigId,
@@ -1604,7 +1683,6 @@
             selectionContext: selectionContext,
             workAreaTimes: workAreaTimes,
             bakePlansForRig: bakePlansForRig,
-            legacyBakePlans: legacyBakePlans,
             bakePlans: bakePlans,
             withLayersUnlocked: withLayersUnlocked,
             reducedSampleIndexes: reducedSampleIndexes,
@@ -1629,12 +1707,6 @@
         win.margins = 8;
         win.spacing = 6;
 
-        var instruction = win.add("statictext", undefined, "Select 2+ layers.");
-        instruction.alignment = ["fill", "top"];
-
-        var animateLabel = win.add("statictext", undefined, "Animate");
-        animateLabel.alignment = ["fill", "top"];
-
         var propertyGroup = win.add("group");
         propertyGroup.orientation = "column";
         propertyGroup.alignChildren = ["left", "top"];
@@ -1655,64 +1727,42 @@
             propertyCheck.value = propertyIndex === 0;
             propertyChecks.push(propertyCheck);
         }
-        propertyChecks[0].helpTip = "Position moves layers vertically.";
+        propertyChecks[0].helpTip = "Moves layers vertically in pixels.";
 
-        var orderLabel = win.add("statictext", undefined, "Order");
-        orderLabel.alignment = ["fill", "top"];
         var orderRow = win.add("group");
         orderRow.orientation = "row";
-        orderRow.alignment = ["center", "top"];
-        orderRow.alignChildren = ["center", "center"];
-        orderRow.spacing = 5;
-        var previousOrderButton = orderRow.add("button", undefined, "\u2039");
-        previousOrderButton.preferredSize = [24, 24];
-        previousOrderButton.minimumSize = [24, 24];
-        previousOrderButton.maximumSize = [24, 24];
-        previousOrderButton.helpTip = "Previous order.";
-        var orderValue = orderRow.add("statictext", undefined, ORDER_LABELS[0]);
-        orderValue.preferredSize.width = 82;
-        orderValue.justify = "center";
-        orderValue.helpTip = "How animation moves through the selected layers.";
-        var nextOrderButton = orderRow.add("button", undefined, "\u203A");
-        nextOrderButton.preferredSize = [24, 24];
-        nextOrderButton.minimumSize = [24, 24];
-        nextOrderButton.maximumSize = [24, 24];
-        nextOrderButton.helpTip = "Next order.";
-        var selectedOrderIndex = 0;
-
-        function showSelectedOrder() {
-            orderValue.text = ORDER_LABELS[selectedOrderIndex];
-            orderValue.helpTip = "Order: " + ORDER_LABELS[selectedOrderIndex] + ".";
+        orderRow.alignment = ["fill", "top"];
+        orderRow.alignChildren = ["left", "center"];
+        orderRow.spacing = 8;
+        var orderLabel = orderRow.add("statictext", undefined, "Order");
+        var orderLabels = [];
+        for (var orderLabelIndex = 0; orderLabelIndex < ORDER_DEFS.length; orderLabelIndex++) {
+            orderLabels.push(ORDER_DEFS[orderLabelIndex].label);
         }
+        var orderDropdown = orderRow.add("dropdownlist", undefined, orderLabels);
+        orderDropdown.alignment = ["fill", "center"];
+        orderDropdown.selection = 0;
+        orderDropdown.helpTip = "How animation moves through the selected layers.";
 
-        previousOrderButton.onClick = function () {
-            selectedOrderIndex = wrapIndex(selectedOrderIndex - 1, ORDER_LABELS.length);
-            showSelectedOrder();
-        };
-        nextOrderButton.onClick = function () {
-            selectedOrderIndex = wrapIndex(selectedOrderIndex + 1, ORDER_LABELS.length);
-            showSelectedOrder();
-        };
-
-        var actionButton = win.add("button", undefined, "Animate layers");
-        actionButton.alignment = ["fill", "top"];
-
-        var loopCheck = win.add("checkbox", undefined, "Loop continuously");
+        var loopCheck = win.add("checkbox", undefined, "Loop");
         loopCheck.value = true;
+
+        var actionButton = win.add("button", undefined, "Create");
+        actionButton.alignment = ["fill", "top"];
 
         var finishRow = win.add("group");
         finishRow.orientation = "row";
         finishRow.alignChildren = ["fill", "center"];
         finishRow.alignment = ["fill", "top"];
         finishRow.spacing = 6;
-        var bakeButton = finishRow.add("button", undefined, "Keep result");
+        var bakeButton = finishRow.add("button", undefined, "Bake");
         var removeButton = finishRow.add("button", undefined, "Remove");
         bakeButton.alignment = ["fill", "center"];
         removeButton.alignment = ["fill", "center"];
 
-        var statusText = win.add("statictext", undefined, "Select 2+ layers.", { multiline: true });
+        var statusText = win.add("statictext", undefined, "Select 2+ layers.");
         statusText.alignment = ["fill", "top"];
-        statusText.preferredSize.height = 34;
+        statusText.preferredSize.height = 18;
 
         var lastContextSignature = "";
 
@@ -1727,10 +1777,7 @@
             var data = controller ? parseRigLine(controller.comment) : null;
             if (data) {
                 loopCheck.value = data.loop !== "0";
-                var order = parseInt(data.order, 10);
-                if (isNaN(order) || order < 0 || order >= ORDER_LABELS.length) order = 0;
-                selectedOrderIndex = order;
-                showSelectedOrder();
+                orderDropdown.selection = orderIndex(data.order);
             }
             var ids = currentRigPropertyIds(members, instanceId);
             for (var p = 0; p < propertyChecks.length; p++) {
@@ -1738,64 +1785,79 @@
             }
         }
 
-        function refreshUI(force) {
+        function refreshUI(force, preserveChoices) {
             var comp = app.project ? app.project.activeItem : null;
             var context = selectionContext(comp);
             var signature = contextSignature(comp, context);
             if (!force && signature === lastContextSignature) return;
             lastContextSignature = signature;
-            if (context.mode === "rig") applyRigStateToUI(comp, context.instanceId);
+            if (context.mode === "rig" && !preserveChoices) {
+                applyRigStateToUI(comp, context.instanceId);
+            }
             if (context.mode === "none") {
-                actionButton.text = "Animate layers";
+                actionButton.text = "Create";
                 actionButton.enabled = false;
+                finishRow.visible = false;
                 bakeButton.enabled = false;
                 removeButton.enabled = false;
-                setStatus("Open a composition.", "Open a composition and select 2 or more layers.");
+                setStatus("Open a comp.", "Open a composition and select 2 or more layers.");
             } else if (context.mode === "mixed") {
+                actionButton.text = "Create";
                 actionButton.enabled = false;
+                finishRow.visible = false;
                 bakeButton.enabled = false;
                 removeButton.enabled = false;
-                setStatus("Select one layer group.", "Select unrigged layers or one Cascade rig, not a mixture.");
+                setStatus("Select one Cascade.", "Select unrigged layers or one Cascade rig, not a mixture.");
             } else if (context.mode === "rig") {
-                actionButton.text = "Update animation";
+                actionButton.text = "Update";
+                finishRow.visible = true;
                 var memberCount = findRigMembers(comp, context.instanceId).length;
                 var controller = findController(comp, context.instanceId);
-                if (!controller) {
+                var has3DMember = false;
+                var members = findRigMembers(comp, context.instanceId);
+                for (var memberIndex = 0; memberIndex < members.length; memberIndex++) {
+                    if (members[memberIndex].threeDLayer) has3DMember = true;
+                }
+                if (has3DMember) {
                     actionButton.enabled = false;
                     bakeButton.enabled = false;
                     removeButton.enabled = true;
-                    setStatus(
-                        "Controls missing. Use Remove.",
-                        "Cascade Controls is missing. Use Remove to restore the underlying animation."
-                    );
-                } else {
-                    actionButton.enabled = memberCount >= 2;
-                    bakeButton.enabled = memberCount > 0;
+                    setStatus("3D is unsupported.", "Remove the live rig or return every member to 2D.");
+                } else if (!controller || memberCount < 2) {
+                    actionButton.enabled = false;
+                    bakeButton.enabled = false;
                     removeButton.enabled = true;
-                    setStatus(
-                        "Cascade: " + layerCountText(memberCount) + ".",
-                        "Cascade selected on " + layerCountText(memberCount) + ". Edit settings or finish the rig."
-                    );
+                    setStatus("Rig is incomplete.", "Only Remove is available for this incomplete rig.");
+                } else {
+                    actionButton.enabled = selectedPropertyIds(propertyChecks).length > 0;
+                    var bakeSafe = true;
+                    try { validateBakeRig(comp, context.instanceId); }
+                    catch (bakeValidationError) { bakeSafe = false; }
+                    bakeButton.enabled = bakeSafe;
+                    removeButton.enabled = true;
+                    if (bakeSafe) setStatus(layerCountText(memberCount) + ".");
+                    else setStatus("Rig is incomplete.", "Update may repair it; Remove remains safe.");
                 }
-            } else if (context.mode === "legacy") {
-                actionButton.text = "Animate layers";
-                actionButton.enabled = false;
-                bakeButton.enabled = true;
-                removeButton.enabled = true;
-                setStatus("Legacy rig: Keep result or Remove.",
-                    "Legacy Cascade selected. Keep result or Remove it before creating v7.");
             } else {
-                actionButton.text = "Animate layers";
-                actionButton.enabled = context.count >= 2;
+                actionButton.text = "Create";
+                finishRow.visible = false;
                 bakeButton.enabled = false;
                 removeButton.enabled = false;
-                if (context.count >= 2) {
-                    setStatus(layerCountText(context.count) + " selected.",
-                        layerCountText(context.count) + " selected. Starts at the current frame.");
+                if (context.has3D) {
+                    actionButton.enabled = false;
+                    setStatus("3D is unsupported.");
+                } else if (context.count >= 2 && selectedPropertyIds(propertyChecks).length === 0) {
+                    actionButton.enabled = false;
+                    setStatus("Choose a property.");
+                } else if (context.count >= 2) {
+                    actionButton.enabled = true;
+                    setStatus(layerCountText(context.count) + " ready.");
                 } else {
+                    actionButton.enabled = false;
                     setStatus("Select 2+ layers.", "Select 2 or more layers.");
                 }
             }
+            try { win.layout.layout(true); } catch (layoutError) {}
         }
 
         actionButton.onClick = function () {
@@ -1804,29 +1866,28 @@
                 if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
                 var context = selectionContext(comp);
                 var propertyIds = selectedPropertyIds(propertyChecks);
-                var orderIndex = selectedOrderIndex;
+                var selectedOrderId = ORDER_DEFS[orderDropdown.selection ?
+                    orderDropdown.selection.index : 0].id;
                 var result;
                 var successShort;
-                var successDetail;
                 if (context.mode === "rig") {
-                    result = updateRig(comp, context.instanceId, propertyIds, loopCheck.value, orderIndex);
-                    successShort = "Updated " + layerCountText(result.count) + ".";
-                    successDetail = "Updated Cascade on " + layerCountText(result.count) +
-                        ". Animation keys were preserved.";
+                    result = updateRig(comp, context.instanceId, propertyIds, loopCheck.value, selectedOrderId);
+                    successShort = layerCountText(result.count) + " updated.";
                 } else if (context.mode === "new") {
-                    result = createRig(comp, comp.selectedLayers, propertyIds, loopCheck.value, orderIndex);
-                    successShort = "Created on " + layerCountText(result.count) + ".";
-                    successDetail = "Created Cascade on " + layerCountText(result.count) +
-                        ". Move the Animation keys to change speed.";
+                    result = createRig(comp, comp.selectedLayers, propertyIds, loopCheck.value, selectedOrderId);
+                    successShort = layerCountText(result.count) + " created.";
                 } else {
                     throw new Error("Select 2 or more unrigged layers, or select one Cascade rig.");
                 }
                 lastContextSignature = "";
                 refreshUI(true);
-                setStatus(successShort, successDetail);
+                setStatus(successShort);
             } catch (error) {
-                setStatus("Cascade was not changed.", "Cascade was not changed. " + errorText(error));
-                alert(errorText(error));
+                var actionError = errorText(error);
+                if (actionError.indexOf("3D is unsupported") !== -1) setStatus("3D is unsupported.");
+                else if (actionError.indexOf("Choose at least one property") !== -1) setStatus("Choose a property.");
+                else if (actionError.indexOf("Select at least 2 layers") !== -1) setStatus("Select 2+ layers.");
+                else setStatus("Cascade was not changed.", actionError);
             }
         };
 
@@ -1835,61 +1896,26 @@
                 var comp = app.project ? app.project.activeItem : null;
                 if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
                 var context = selectionContext(comp);
-                var successShort;
-                var successDetail;
                 if (context.mode === "rig") {
-                    var count = findRigMembers(comp, context.instanceId).length;
-                    if (!confirm(
-                            "Remove live Cascade animation from " + layerCountText(count) + "?\n\n" +
-                            "The underlying transform animation will return. The live Cascade motion will not be kept."
-                        )) {
-                        setStatus("Remove cancelled. Nothing changed.");
-                        return;
-                    }
                     var result;
                     withUndoGroup("Remove Cascade", function () {
                         result = removeRig(comp, context.instanceId);
                     });
-                    successShort = "Removed from " + layerCountText(result.layers) + ".";
-                    successDetail = "Removed Cascade from " + layerCountText(result.layers) +
-                        ". The layers are selected and ready to animate again.";
+                    var successDetail = layerCountText(result.layers) + " removed.";
                     if (result.controlsKept > 0) {
-                        successDetail += result.controlsKept === 1 ?
-                            " Cascade Controls remains as a detached layer " +
-                                "to preserve its contents." :
-                            " " + result.controlsKept +
-                                " ambiguous Cascade Controls layers remain " +
-                                "detached for safety.";
+                        successDetail += " Controls was detached to preserve user content.";
                     }
                     if (result.linksKept > 0) {
-                        successDetail += " " + result.linksKept +
-                            " edited or unverified Cascade Link " +
-                            (result.linksKept === 1 ? "control remains." :
-                                "controls remain.");
+                        successDetail += " Edited or unverified links remain.";
                     }
-                } else if (context.mode === "legacy") {
-                    var legacy = selectedLegacyLayers(comp);
-                    if (!confirm(
-                            "Remove legacy Cascade animation from " + layerCountText(legacy.length) + "?\n\n" +
-                            "The live wave will not be kept."
-                        )) {
-                        setStatus("Remove cancelled. Nothing changed.");
-                        return;
-                    }
-                    var removed = 0;
-                    withUndoGroup("Remove Legacy Cascade", function () { removed = removeLegacy(legacy); });
-                    successShort = "Removed " + removed + " legacy Cascade expression" +
-                        (removed === 1 ? "." : "s.");
-                    successDetail = successShort;
                 } else {
                     throw new Error("Select one Cascade rig.");
                 }
                 lastContextSignature = "";
                 refreshUI(true);
-                setStatus(successShort, successDetail);
+                setStatus(layerCountText(result.layers) + " removed.", successDetail);
             } catch (error) {
-                setStatus("Cascade was not removed.", "Cascade was not removed. " + errorText(error));
-                alert(errorText(error));
+                setStatus("Cascade was not changed.", errorText(error));
             }
         };
 
@@ -1898,66 +1924,47 @@
                 var comp = app.project ? app.project.activeItem : null;
                 if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
                 var context = selectionContext(comp);
-                if (context.mode !== "rig" && context.mode !== "legacy") throw new Error("Select one Cascade rig.");
+                if (context.mode !== "rig") throw new Error("Select one Cascade rig.");
                 var times = workAreaTimes(comp);
-                var plans;
-                var layerCount;
-                var operationLayers;
-                if (context.mode === "rig") {
-                    operationLayers = findRigMembers(comp, context.instanceId);
-                    layerCount = operationLayers.length;
-                    plans = bakePlansForRig(comp, context.instanceId, times);
-                } else {
-                    var legacy = selectedLegacyLayers(comp);
-                    operationLayers = legacy;
-                    layerCount = legacy.length;
-                    plans = legacyBakePlans(legacy, times);
-                }
-                if (!confirm(
-                        "Keep the Cascade result on " + layerCountText(layerCount) + " over the work area?\n\n" +
-                        "This keeps the evaluated motion as reduced keyframes and removes the live rig."
-                    )) {
-                    setStatus("Keep result cancelled. Nothing changed.");
+                var instanceId = context.instanceId;
+                var operationLayers = findRigMembers(comp, instanceId);
+                var layerCount = operationLayers.length;
+                var plans = bakePlansForRig(comp, instanceId, times);
+                if (!confirm("Bake the work area and remove the live rig?")) {
+                    setStatus("Bake cancelled.");
                     return;
                 }
                 var keyCount = 0;
-                var keepCleanup = null;
-                withUndoGroup("Keep Cascade Result", function () {
+                var bakeCleanup = null;
+                withUndoGroup("Bake Cascade", function () {
                     withLayersUnlocked(operationLayers, function () {
                         keyCount = bakePlans(plans);
-                        if (context.mode === "rig") {
-                            keepCleanup = removeRig(
-                                comp,
-                                context.instanceId
-                            );
-                        }
+                        bakeCleanup = removeRig(comp, instanceId);
                     });
                 });
                 lastContextSignature = "";
                 refreshUI(true);
                 setStatus(
-                    "Kept " + layerCountText(layerCount) + ".",
-                    "Kept " + layerCountText(layerCount) + " with " + keyCount + " keyframe" +
-                        (keyCount === 1 ? "." : "s.") +
-                        (keepCleanup && keepCleanup.controlsKept > 0 ?
-                            (keepCleanup.controlsKept === 1 ?
-                                " Cascade Controls remains as a detached " +
-                                    "layer to preserve its contents." :
-                                " " + keepCleanup.controlsKept +
-                                    " ambiguous Cascade Controls layers " +
-                                    "remain detached for safety.") : "") +
-                        (keepCleanup && keepCleanup.linksKept > 0 ?
-                            " " + keepCleanup.linksKept +
-                                " edited or unverified Cascade Link " +
-                                (keepCleanup.linksKept === 1 ?
-                                    "control remains." :
-                                    "controls remain.") : "")
+                    layerCountText(layerCount) + " baked.",
+                    keyCount + " keyframes written." +
+                        (bakeCleanup && bakeCleanup.controlsKept > 0 ?
+                            " Controls was detached to preserve user content." : "") +
+                        (bakeCleanup && bakeCleanup.linksKept > 0 ?
+                            " Edited or unverified links remain." : "")
                 );
             } catch (error) {
-                setStatus("Result was not kept.", "Result was not kept. " + errorText(error));
-                alert(errorText(error));
+                setStatus("Cascade was not changed.", errorText(error));
             }
         };
+
+        for (var propertyHandlerIndex = 0;
+                propertyHandlerIndex < propertyChecks.length;
+                propertyHandlerIndex++) {
+            propertyChecks[propertyHandlerIndex].onClick = function () {
+                lastContextSignature = "";
+                refreshUI(true, true);
+            };
+        }
 
         win.addEventListener("mousedown", function () {
             try { refreshUI(false); } catch (refreshError) {}
@@ -1966,7 +1973,7 @@
         refreshUI(true);
 
         if (win instanceof Window) {
-            win.minimumSize = [180, 300];
+            win.minimumSize = [190, 220];
             win.layout.layout(true);
             win.layout.resize();
             win.center();

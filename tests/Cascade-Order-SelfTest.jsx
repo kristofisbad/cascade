@@ -1,16 +1,16 @@
 //@target aftereffects
 
 /*
- * Focused Cascade v7 spatial-ordering self-test.
+ * Focused Cascade v8 spatial-ordering self-test.
  *
  * Run from File > Scripts > Run Script File. Passing fixtures are removed.
  * Failed fixtures remain inside one clearly named project folder.
  */
 
 (function cascadeOrderSelfTest() {
-    var TEST_NAME = "Cascade Order Self-Test v1";
+    var TEST_NAME = "Cascade Order Self-Test v2";
     var FIXTURE_PREFIX = "__Cascade_Order_SelfTest_";
-    var EXPECTED_TESTS = 8;
+    var EXPECTED_TESTS = 9;
     var sessionId = "cost_" + new Date().getTime();
     var testFolder = null;
     var currentFixture = null;
@@ -118,9 +118,9 @@
         for (i = 0; i < layers.length; i++) layers[i].selected = true;
     }
 
-    function create(comp, layers, orderIndex) {
+    function create(comp, layers, orderId) {
         selectLayers(comp, layers);
-        return api.createRig(comp, layers, ["position"], true, orderIndex);
+        return api.createRig(comp, layers, ["y"], true, orderId);
     }
 
     function scatteredTargets(comp, prefix) {
@@ -147,7 +147,7 @@
         test("Left to right uses visible X and Y tie-breaking", function () {
             var comp = makeFixture("Left");
             var layers = addTargets(comp, [[500, 50], [100, 500], [300, 300], [100, 20]], "Left");
-            create(comp, layers, 0);
+            create(comp, layers, "left");
             assertStep(layers[3], 0, "Upper far-left layer was not first.");
             assertStep(layers[1], 1, "Lower far-left layer did not follow the upper layer.");
             assertStep(layers[2], 2, "Middle layer step is wrong.");
@@ -157,7 +157,7 @@
         test("Right to left reverses visible X while keeping deterministic ties", function () {
             var comp = makeFixture("Right");
             var layers = addTargets(comp, [[500, 50], [100, 500], [300, 300], [100, 20]], "Right");
-            create(comp, layers, 1);
+            create(comp, layers, "right");
             assertStep(layers[0], 0, "Right layer was not first.");
             assertStep(layers[2], 1, "Middle layer step is wrong.");
             assertStep(layers[3], 2, "Upper far-left tie was not deterministic.");
@@ -167,7 +167,7 @@
         test("Center first uses 2D distance in a scattered layout", function () {
             var comp = makeFixture("Center");
             var layers = scatteredTargets(comp, "Center");
-            create(comp, layers, 3);
+            create(comp, layers, "center");
             var expected = [1, 0, 3, 4, 2];
             for (var i = 0; i < layers.length; i++) {
                 assertStep(layers[i], expected[i], "Center-first spatial step is wrong.");
@@ -177,7 +177,7 @@
         test("Edges first uses reverse 2D distance in a scattered layout", function () {
             var comp = makeFixture("Edges");
             var layers = scatteredTargets(comp, "Edges");
-            create(comp, layers, 4);
+            create(comp, layers, "edges");
             var expected = [0, 4, 2, 3, 1];
             for (var i = 0; i < layers.length; i++) {
                 assertStep(layers[i], expected[i], "Edges-first spatial step is wrong.");
@@ -199,7 +199,7 @@
             position(layers[1]).setValue([0, -100]);
             var firstX = layers[0].sourcePointToComp([0, 0])[0];
             var secondX = layers[1].sourcePointToComp([0, 0])[0];
-            create(comp, layers, 0);
+            create(comp, layers, "left");
             assertStep(layers[0], firstX < secondX ? 0 : 1,
                 "Parented ordering ignored visible comp-space X.");
         });
@@ -210,7 +210,7 @@
             position(layers[0]).setValueAtTime(0, [100, 200]);
             position(layers[0]).setValueAtTime(1, [500, 200]);
             comp.time = 1;
-            create(comp, layers, 0);
+            create(comp, layers, "left");
             assertStep(layers[1], 0, "Current-frame left layer was not first.");
             assertStep(layers[0], 1, "Animated current-frame right layer was not last.");
         });
@@ -219,19 +219,35 @@
             var comp = makeFixture("Visible_Center");
             var offset = addRectangleTarget(comp, "Offset bounds", [100, 200], [300, 0]);
             var normal = addRectangleTarget(comp, "Normal bounds", [300, 200], [0, 0]);
-            create(comp, [offset, normal], 0);
+            create(comp, [offset, normal], "left");
             assertStep(normal, 0, "The visually left rectangle was not first.");
             assertStep(offset, 1, "The offset rectangle was sorted by its anchor instead of its bounds.");
         });
 
-        test("Identical visible centers fall back to Timeline layer order", function () {
+        test("Identical visible centers fall back to Timeline index", function () {
             var comp = makeFixture("Exact_Tie");
             var layers = addTargets(comp, [[300, 300], [300, 300], [300, 300]], "Tie");
             var expected = [layers[0], layers[1], layers[2]];
             expected.sort(function (first, second) { return first.index - second.index; });
-            create(comp, layers, 0);
+            create(comp, layers, "left");
             for (var i = 0; i < expected.length; i++) {
-                assertStep(expected[i], i, "Exact position tie was not resolved by layer order.");
+                assertStep(expected[i], i, "Exact position tie was not resolved by Timeline index.");
+            }
+        });
+
+        test("Random remains unchanged on Update", function () {
+            var comp = makeFixture("Random_Update");
+            var layers = addTargets(comp, [
+                [50, 50], [150, 100], [250, 150], [350, 200], [450, 250]
+            ], "Random");
+            var rig = create(comp, layers, "random");
+            var before = [];
+            for (var i = 0; i < layers.length; i++) {
+                before.push(Number(api.parseRigLine(layers[i].comment).step));
+            }
+            api.updateRig(comp, rig.instanceId, ["y"], false, "random");
+            for (i = 0; i < layers.length; i++) {
+                assertStep(layers[i], before[i], "Random Update changed a stored step.");
             }
         });
 

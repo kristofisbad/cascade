@@ -2,8 +2,10 @@
 
 ## Status
 
-Planning is complete. Implementation has not started. This file is the
-canonical plan for the next Cascade build.
+The v8 implementation is code-complete. The automated smoke and syntax checks
+pass. Final acceptance still requires the two in-app After Effects self-tests
+and the manual panel checklist below; those host checks cannot be performed in
+the Linux workspace.
 
 The implementation agent must read `AGENTS.md`, this plan, `README.md`,
 `Cascade.jsx`, and every file under `tests/` before changing behavior. Keep
@@ -411,16 +413,18 @@ Bake and Remove support v8 rigs only.
 
 ## Implementation sequence
 
-1. Update tests to encode v8 ownership, five orders, 2D refusal, short labels,
-   and compact states; confirm they fail for the intended reasons.
-2. Introduce v8 markers and stable property/order IDs.
-3. Remove legacy, Layer-order, and 3D production code.
-4. Simplify expression generation while preserving native animation.
-5. Build the compact Create/Rig UI and rename controls.
-6. Revalidate Update, Bake, Remove, rollback, and multiple-rig safety.
-7. Update README and AGENTS.md and remove dead helpers without unrelated
+1. [x] Update tests to encode v8 ownership, five orders, 2D refusal, short
+   labels, and compact states.
+2. [x] Introduce v8 markers and stable property/order IDs.
+3. [x] Remove legacy, Layer-order, and 3D production code.
+4. [x] Simplify expression generation while preserving native animation.
+5. [x] Build the compact Create/Rig UI and rename controls.
+6. [x] Revalidate Update, Bake, Remove, rollback, and multiple-rig safety in
+   the automated suites.
+7. [x] Update README and AGENTS.md and remove dead helpers without unrelated
    reformatting.
-8. Run automated and manual validation, then commit and push.
+8. [ ] Run both in-app tests and the manual After Effects checklist. Automated
+   validation and repository backup are part of the implementation handoff.
 
 ## Automated acceptance matrix
 
