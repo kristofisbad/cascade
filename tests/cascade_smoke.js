@@ -154,6 +154,8 @@ assert(source.indexOf('{ id: "center", label: "Center \\u2192 Out" }') >= 0);
 assert(source.indexOf('{ id: "edges", label: "Edges \\u2192 In" }') >= 0);
 assert(source.indexOf('{ id: "random", label: "Random" }') >= 0);
 assert(source.indexOf('"dropdownlist"') >= 0);
+assert(source.indexOf("orderDropdown.preferredSize.width = 150") >= 0);
+assert(source.indexOf("orderDropdown.maximumSize.width = 150") >= 0);
 assert(source.indexOf("previousOrderButton") === -1);
 assert(source.indexOf("nextOrderButton") === -1);
 assert(source.indexOf("Layer order") === -1);

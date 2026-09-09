@@ -1740,7 +1740,10 @@
             orderLabels.push(ORDER_DEFS[orderLabelIndex].label);
         }
         var orderDropdown = orderRow.add("dropdownlist", undefined, orderLabels);
-        orderDropdown.alignment = ["fill", "center"];
+        orderDropdown.alignment = ["left", "center"];
+        orderDropdown.preferredSize.width = 150;
+        orderDropdown.minimumSize.width = 150;
+        orderDropdown.maximumSize.width = 150;
         orderDropdown.selection = 0;
         orderDropdown.helpTip = "How animation moves through the selected layers.";
 
