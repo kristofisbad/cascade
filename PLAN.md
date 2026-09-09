@@ -3,9 +3,12 @@
 ## Status
 
 The v8 implementation is code-complete. The automated smoke and syntax checks
-pass. Final acceptance still requires the two in-app After Effects self-tests
-and the manual panel checklist below; those host checks cannot be performed in
-the Linux workspace.
+pass. The focused order self-test also passes in After Effects 26.3. The first
+comprehensive host run passed 55 of 58 cases; its three failures exposed two
+AE scripting-harness assumptions (trailing zeroes on 2D values and invalidated
+property wrappers after Effect Controls change), which are corrected pending a
+rerun. Final acceptance still requires that rerun and the manual panel
+checklist below.
 
 The implementation agent must read `AGENTS.md`, this plan, `README.md`,
 `Cascade.jsx`, and every file under `tests/` before changing behavior. Keep

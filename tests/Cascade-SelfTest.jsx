@@ -277,8 +277,10 @@
                 "One-time motion did not settle.");
             assertNear(evaluated(position(layers[0]), 4), [100, 200], 0.2,
                 "One-time motion did not stay settled.");
-            assertTrue(evaluated(position(layers[0]), 0.5).length === 2,
-                "Combined Y returned a non-2D value.");
+            var yExpression = expressionFor(layers[0], "y");
+            assertTrue(yExpression.indexOf("[base[0], base[1] - amount * motion]") >= 0 &&
+                yExpression.indexOf("base[2]") === -1,
+                "Combined Y expression emitted a third component.");
         });
 
         test("Update preserves custom Progress keys", function () {
@@ -324,8 +326,10 @@
                 "Scale changed at the loop boundary.");
             assertTrue(evaluated(scale(layers[0]), 0.5)[0] > 105,
                 "Scale did not animate.");
-            assertTrue(evaluated(scale(layers[0]), 0.5).length === 2,
-                "Scale returned a non-2D value.");
+            var scaleExpression = expressionFor(layers[0], "scale");
+            assertTrue(scaleExpression.indexOf("[base[0] *") >= 0 &&
+                scaleExpression.indexOf("base[2]") === -1,
+                "Scale expression emitted a third component.");
         });
 
         test("Rotation adds live motion", function () {
@@ -405,6 +409,7 @@
             yAmount.setValueAtTime(0, 20);
             yAmount.setValueAtTime(1, 80);
             api.updateRig(comp, rig.instanceId, ["y", "scale", "rotation"], false, "right");
+            yAmount = effect(rig.controller, "Y").property(1);
             assertTrue(yAmount.numKeys === 2 &&
                 Math.abs(yAmount.valueAtTime(1, true) - 80) < 0.001,
                 "Update changed retained Y animation.");
