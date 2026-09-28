@@ -40,6 +40,8 @@ cp tests/Cascade-SelfTest.jsx /tmp/Cascade-selftest.js && node --check /tmp/Casc
 cp tests/Cascade-Order-SelfTest.jsx /tmp/Cascade-order-selftest.js && node --check /tmp/Cascade-order-selftest.js
 ```
 
-Run both JSX self-tests in After Effects for host verification. Review the
+Run both JSX self-tests in After Effects for host verification, from WSL with
+`node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
+once the harnesses follow the skill's unattended `AE_SELFTEST` contract. Review the
 final diff, commit only Cascade task files, and push the current branch to its
 upstream after verification.
