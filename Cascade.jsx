@@ -1788,6 +1788,16 @@
             }
         }
 
+        // Refresh never disables a button: a click on a disabled ScriptUI
+        // button fires no mousedown, so a stale refresh would swallow the
+        // user's first click. Every handler revalidates and reports refusals.
+        // The mousedown refresh can relabel Create/Update under the cursor, so
+        // the action handler refuses a click whose label no longer matches.
+        var labelAtMousedown = null;
+        function actionLabel(context) {
+            return context.mode === "rig" ? "Update" : "Create";
+        }
+
         function refreshUI(force, preserveChoices) {
             var comp = app.project ? app.project.activeItem : null;
             var context = selectionContext(comp);
@@ -1799,17 +1809,11 @@
             }
             if (context.mode === "none") {
                 actionButton.text = "Create";
-                actionButton.enabled = false;
                 finishRow.visible = false;
-                bakeButton.enabled = false;
-                removeButton.enabled = false;
                 setStatus("Open a comp.", "Open a composition and select 2 or more layers.");
             } else if (context.mode === "mixed") {
                 actionButton.text = "Create";
-                actionButton.enabled = false;
                 finishRow.visible = false;
-                bakeButton.enabled = false;
-                removeButton.enabled = false;
                 setStatus("Select one Cascade.", "Select unrigged layers or one Cascade rig, not a mixture.");
             } else if (context.mode === "rig") {
                 actionButton.text = "Update";
@@ -1822,41 +1826,26 @@
                     if (members[memberIndex].threeDLayer) has3DMember = true;
                 }
                 if (has3DMember) {
-                    actionButton.enabled = false;
-                    bakeButton.enabled = false;
-                    removeButton.enabled = true;
                     setStatus("3D is unsupported.", "Remove the live rig or return every member to 2D.");
                 } else if (!controller || memberCount < 2) {
-                    actionButton.enabled = false;
-                    bakeButton.enabled = false;
-                    removeButton.enabled = true;
                     setStatus("Rig is incomplete.", "Only Remove is available for this incomplete rig.");
                 } else {
-                    actionButton.enabled = selectedPropertyIds(propertyChecks).length > 0;
                     var bakeSafe = true;
                     try { validateBakeRig(comp, context.instanceId); }
                     catch (bakeValidationError) { bakeSafe = false; }
-                    bakeButton.enabled = bakeSafe;
-                    removeButton.enabled = true;
                     if (bakeSafe) setStatus(layerCountText(memberCount) + ".");
                     else setStatus("Rig is incomplete.", "Update may repair it; Remove remains safe.");
                 }
             } else {
                 actionButton.text = "Create";
                 finishRow.visible = false;
-                bakeButton.enabled = false;
-                removeButton.enabled = false;
                 if (context.has3D) {
-                    actionButton.enabled = false;
                     setStatus("3D is unsupported.");
                 } else if (context.count >= 2 && selectedPropertyIds(propertyChecks).length === 0) {
-                    actionButton.enabled = false;
                     setStatus("Choose a property.");
                 } else if (context.count >= 2) {
-                    actionButton.enabled = true;
                     setStatus(layerCountText(context.count) + " ready.");
                 } else {
-                    actionButton.enabled = false;
                     setStatus("Select 2+ layers.", "Select 2 or more layers.");
                 }
             }
@@ -1868,6 +1857,15 @@
                 var comp = app.project ? app.project.activeItem : null;
                 if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
                 var context = selectionContext(comp);
+                var clickedLabel = labelAtMousedown;
+                labelAtMousedown = null;
+                if (clickedLabel && clickedLabel !== actionLabel(context)) {
+                    lastContextSignature = "";
+                    refreshUI(true);
+                    setStatus("Selection changed. Click " + actionLabel(context) +
+                        " to continue.");
+                    return;
+                }
                 var propertyIds = selectedPropertyIds(propertyChecks);
                 var selectedOrderId = ORDER_DEFS[orderDropdown.selection ?
                     orderDropdown.selection.index : 0].id;
@@ -1970,6 +1968,7 @@
         }
 
         win.addEventListener("mousedown", function () {
+            labelAtMousedown = actionButton.text;
             try { refreshUI(false); } catch (refreshError) {}
         }, true);
         win.onResizing = win.onResize = function () { this.layout.resize(); };

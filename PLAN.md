@@ -63,6 +63,14 @@ Order  [ Left → Right ▾ ]
 
 Selecting a controller or member of one healthy rig loads its settings.
 
+Buttons are never disabled. A click on a disabled ScriptUI button fires no
+event, not even the `mousedown` refresh, so a button disabled on a stale
+selection swallowed the first click (measured in AE 26.5; see the shared
+skill's `ae-project-rules.md`). Each handler revalidates and reports refusals
+in the status line. Because that refresh can relabel `Create`/`Update` under
+the cursor, a click whose label no longer matches the selection does nothing
+and the status asks for another click.
+
 ## Status messages
 
 `Open a comp.` · `Select 2+ layers.` · `3 layers ready.` ·

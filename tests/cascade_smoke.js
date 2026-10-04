@@ -214,4 +214,13 @@ assert(comprehensiveTest.indexOf("Update refuses duplicate Cascade Links atomica
 assert(comprehensiveTest.indexOf("Remove preserves user content added to Controls") >= 0);
 assert(comprehensiveTest.indexOf("Remove preserves a redirected Cascade Link") >= 0);
 
+// A disabled ScriptUI button swallows the click before the mousedown refresh
+// can enable it, so panel buttons must never be disabled, and a relabeled
+// action must not run the other operation.
+assert(!/(actionButton|bakeButton|removeButton)\.enabled\s*=/.test(source),
+    "Panel buttons must never be disabled");
+assert(source.indexOf("labelAtMousedown = actionButton.text;") >= 0 &&
+    source.indexOf("clickedLabel !== actionLabel(context)") >= 0,
+    "A click on a relabeled Create/Update must not run the other action");
+
 console.log("Cascade smoke checks passed: " + expressionCount + " generated expressions and v8 helpers.");
