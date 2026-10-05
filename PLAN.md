@@ -26,9 +26,9 @@ single source, so editing them updates every layer.
 
 1. Animate one layer with any properties and easing.
 2. Select it together with the other layers.
-3. Choose **From**, **Loop**, and **Rest** and click **Create**.
+3. Choose **From** and **Loop** and click **Create**.
 4. Adjust **Delay** live on `Cascade Controls`.
-5. Key a new property on the leader, change From/Loop/Rest, or select the rig
+5. Key a new property on the leader, change From or Loop, or select the rig
    plus new layers, then click **Update**.
 6. **Bake** to ordinary keys, or **Remove** to get the original layers back.
 
@@ -37,7 +37,6 @@ single source, so editing them updates every layer.
 ```
 From  [ Center      ▾ ]
 Loop  [ Off         ▾ ]
-Rest  [ End         ▾ ]
 
 [        Create        ]      ← Update when one rig is selected
 [  Bake  ]  [ Remove  ]
@@ -91,20 +90,29 @@ stored as stable IDs.
   it. Followers copy its result without Cascade's looping, and the tooltip
   says so.
 
-### Rest
+### Layout pose
 
-Each follower must know which leader pose matches its own layout:
+Followers copy the leader's change, not its values, so Cascade must know
+which leader key matches the layers' own layout (where the user placed them):
+the last key (the animation ends at the layout, an intro) or the first key
+(it starts at the layout, an outro). This is never a panel setting.
 
-- `End` (default): layers end on their own values. Use it to animate in.
-- `Start`: layers start on their own values. Use it to animate out.
-
-A bump that starts and ends on the same values works with either choice.
+- **Detected at Create and Update.** Every wired property whose followers'
+  own values equal the leader's first or last key value votes for that end.
+  Position votes per component, so rows and grids that share a coordinate
+  also count. The majority wins. With no clear answer the layout is the last
+  key, because intros are the common case.
+- **Hidden override:** `Cascade Controls` gets a `Start at layout` checkbox
+  that Create and Update set from the detection. Toggling it takes effect
+  live, without Update. Off means layers end at their layout, on means they
+  start there.
+- A bump that starts and ends on the same values works either way.
 
 ### How properties are copied
 
 Wired properties are the leader properties that have keyframes and pass AE's
 own checks (`canSetExpression` and a numeric, spatial, or color value type).
-Each follower gets the leader's change relative to the Rest pose:
+Each follower gets the leader's change relative to the layout pose (`leaderRest` is the leader's value at that key):
 
 | Kind | Follower value |
 |---|---|
@@ -138,11 +146,12 @@ overwritten.
 ### Generated resources
 
 - One source-free guide Shape layer, `Cascade Controls` (suffix only if
-  needed), with `Delay` (slider) and `Leader` (Layer Control).
+  needed), with `Delay` (slider), `Leader` (Layer Control), and `Start at layout`
+  (checkbox).
 - Every member, the leader included, gets one `Cascade Link` Layer Control.
 - Followers get one owned expression per wired property. The leader gets
   owned expressions only when Loop is on.
-- Steps, order, Loop, Rest, IDs, and copy kinds live in comments and
+- Steps, order, Loop, IDs, and copy kinds live in comments and
   expression literals, never in controls.
 - Every expression falls back to the property's own `value` on any error,
   missing control, or missing leader. A rig can stop working, but it never
@@ -157,7 +166,7 @@ overwritten.
   selected layer that has keyframes, or the first-clicked one when several
   do. Create is atomic, one undo step, and reports wired and skipped counts.
 - **Update** rescans the leader, wires newly keyed properties, unwires
-  properties that lost their keys, applies From/Loop/Rest, and adds selected
+  properties that lost their keys, applies From and Loop, re-detects the layout pose, and adds selected
   layers that are not members yet. It keeps Delay, Delay keys, native keys,
   and user content. It refuses ambiguous or edited links and duplicates.
 - **Bake** covers the work area with reduced keys after one confirmation
@@ -199,14 +208,14 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
    properties, and produce the skip report. Node smoke tests with mock
    property trees.
 2. **Expression generator:** offsets, Off/Wave/Seq, the shared loop range,
-   Rest, and the additive, proportional, and exact copy kinds. The smoke test
+   the layout pose and its live override, and the additive, proportional, and exact copy kinds. The smoke test
    evaluates the generated expressions.
 3. **Rig lifecycle:** Create, Update (including adding layers), Bake, and
    Remove on v9 ownership, with atomic rollback.
-4. **Panel:** layout A, the eight orders, Loop, Rest, and the two-line
+4. **Panel:** layout A, the eight orders, Loop, and the two-line
    status.
 5. **Host verification:** AE self-tests for the effect list below, shapes,
-   3D, separated Position, all loop modes, Rest, Bake, and Remove.
+   3D, separated Position, all loop modes, layout-pose detection, Bake, and Remove.
 6. **Docs:** rewrite README (no version number) and update AGENTS.md
    invariants (2D-only and the fixed properties go away).
 
@@ -214,7 +223,8 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 
 - A leader keyed on Position, Scale, Opacity, Gaussian Blur, Fill color, and
   Rectangle Size drives five followers in every From order. Each starts
-  `Delay` frames apart and ends on its own layout with Rest `End`.
+  `Delay` frames apart and ends on its own layout. The same leader keyed in reverse is detected as
+  starting at the layout, and toggling `Start at layout` flips it live.
 - These are verified in AE: Gaussian Blur, Fill, Glow, Drop Shadow, Tint, the
   Transform effect, a Checkbox Control, a Dropdown Menu Control, Trim Paths,
   and Rectangle Size.
@@ -230,7 +240,7 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 ### Open questions to verify in AE
 
 - That proportional Scale/Opacity and additive Position feel right in real
-  intros and outros, and whether Rest should default to `End`.
+  intros and outros, and how often layout-pose detection guesses wrong.
 - How a 3-component Position expression behaves on a 2D layer.
 - Whether hold-only keys are a reliable checkbox signal across effects.
 - Preview speed with many followers and many wired properties.
