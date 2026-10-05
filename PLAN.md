@@ -1,91 +1,251 @@
 # Cascade plan
 
-Current product contract. Git history holds how it got here.
+Current plan. Git history holds how it got here.
 
-**Status:** v8 is shipped. Both in-app self-tests pass (AE 26.3: 58/58 and
-9/9 order tests). The manual panel check (docked and floating, narrow and
-wide) is still open.
+**Status:** v8 is shipped (see README) and stays as is until the next version
+ships. The next version, internally v9, is planned below and not implemented
+yet.
 
-## What it does
+## Next version: leader-based Cascade
 
-Cascade adds a live stagger wave to 2D layers (Y, Scale, Rotation, Opacity)
-driven by one controller. Users can Update it, Bake it to keys, or Remove it
-and get the original animation back.
+### Problem
 
-## Rules
+v8 decides the motion for the user: four fixed properties (Y, Scale,
+Rotation, Opacity), a built-in sine or linear shape, and an abstract
+`Progress` slider. Motion designers think in keyframes and want to stagger any
+property: a blur, a color, a rectangle size, a trim path.
 
-- **2D only.** Any 3D target makes Create or Update reject atomically.
-  Position output is `[x, y]` (separated Position writes only Y), and Scale is
-  two components.
-- **Properties:** `Y` (default on, 50 px), `Scale` (+10%), `Rotation` (30°),
-  `Opacity` (−50 points, clamped 0–100). They can be combined. Expressions add
-  to native `value`, so ordinary keys keep working underneath.
-- **Orders** (stored as stable IDs): `Left → Right` (`left`), `Right → Left`
-  (`right`), `Center → Out` (`center`), `Edges → In` (`edges`), and `Random`
-  (`random`, generated once and kept across Update). Layers are ordered by
-  their visible comp-space center, with Timeline index as the tie-break.
-- **Motion:** `Progress` gets keys 0 → 100 over one second from the current
-  frame. `Delay` is in frames (default 4). Loop (default on) goes out and back.
-  With Loop off, the wave settles once.
-- **Generated resources:** one source-free guide Shape layer,
-  `Cascade Controls`, with `Progress`, `Delay`, and only the selected amounts,
-  in that order. Each member gets one `Cascade Link` Layer Control and owned
-  expressions. Step, order, Loop, and IDs live in comments and expression
-  literals, never in controls.
-- **Create** needs 2+ unlocked 2D layers, one property, and free expression
-  slots. It is atomic and one undo step, and selects the controller's
-  Progress when done.
-- **Update** changes properties, order, and Loop, and keeps Progress keys,
-  amount animation, native keys, and user content. It refuses ambiguous or
-  edited links and duplicates.
-- **Bake** covers the work area with reduced keys after one confirmation:
-  `Bake the work area and remove the live rig?`. Cancel reports
-  `Bake cancelled.`. It verifies before detaching and rolls back on failure.
-- **Remove** runs immediately in one undo step. It clears only this rig's
+### Idea
+
+The user animates one layer, the **leader**, with ordinary keyframes on any
+properties. Cascade makes the other selected layers copy that animation, one
+after another, in the chosen order. The leader's keys and easing stay the
+single source, so editing them updates every layer.
+
+### User flow
+
+1. Animate one layer with any properties and easing.
+2. Select it together with the other layers.
+3. Choose **From**, **Loop**, and **Rest** and click **Create**.
+4. Adjust **Delay** live on `Cascade Controls`.
+5. Key a new property on the leader, change From/Loop/Rest, or select the rig
+   plus new layers, then click **Update**.
+6. **Bake** to ordinary keys, or **Remove** to get the original layers back.
+
+### Panel
+
+```
+From  [ Center      ▾ ]
+Loop  [ Off         ▾ ]
+Rest  [ End         ▾ ]
+
+[        Create        ]      ← Update when one rig is selected
+[  Bake  ]  [ Remove  ]
+────────────────────────
+Leader: Circle 1
+3 properties · 6 layers
+```
+
+- Labels align in one column and the dropdowns share one width.
+- Create is the one full-width primary button.
+- The status area has two short lines (leader, then counts) under a divider.
+  Details such as skipped properties go in its tooltip.
+- No version number appears in the panel or README.
+- Buttons are never disabled. Each click revalidates and reports refusals in
+  the status area. A click whose Create/Update label changed under the
+  cursor does nothing and asks for another click (the v8 rule).
+- Refresh on capture-phase `mousedown` and `onActivate`. No polling.
+
+### From (order)
+
+`Left`, `Right`, `Center`, `Edges`, `Top`, `Bottom`, `Leader`, `Random`,
+stored as stable IDs.
+
+- The orders sort all members, the leader included, into unique steps
+  0, 1, 2… by visible comp-space center, with Timeline index as the
+  tie-break (as in v8).
+- `Leader` sorts by distance from the leader, so the motion spreads outward
+  from it.
+- `Random` is generated once and kept across Update.
+- 3D layers sort by their comp-space X/Y. Depth order is out of scope.
+
+### Timing
+
+- The leader plays exactly when it is keyed. Each layer is offset by
+  `(step − leaderStep) × Delay`, so layers before the leader in the order
+  play earlier.
+- `Delay` is in frames (default 4) and lives on `Cascade Controls`.
+- **Loop** (panel, changed with Update):
+  - `Off`: the animation plays once per layer.
+  - `Wave`: each layer repeats the animation forever, offset by Delay. It is
+    already running at the comp start, so loops are seamless and the period
+    is the leader's animation length.
+  - `Seq`: all layers play in order, and the whole sequence restarts one
+    Delay after the last layer finishes.
+- The loop range is shared by all properties: from the earliest first key to
+  the latest last key across the wired leader properties. Properties with
+  different key ranges therefore stay in sync.
+- With Loop on, the leader gets an owned loop expression on each wired
+  property so it loops with the others. If a leader property already has a
+  user expression (for example `loopOut("pingpong")`), Cascade does not touch
+  it. Followers copy its result without Cascade's looping, and the tooltip
+  says so.
+
+### Rest
+
+Each follower must know which leader pose matches its own layout:
+
+- `End` (default): layers end on their own values. Use it to animate in.
+- `Start`: layers start on their own values. Use it to animate out.
+
+A bump that starts and ends on the same values works with either choice.
+
+### How properties are copied
+
+Wired properties are the leader properties that have keyframes and pass AE's
+own checks (`canSetExpression` and a numeric, spatial, or color value type).
+Each follower gets the leader's change relative to the Rest pose:
+
+| Kind | Follower value |
+|---|---|
+| Scale, Opacity, Rectangle/Ellipse Size | proportional: `own × leader ÷ leaderRest` per component (additive when that component's rest is 0) |
+| Other numbers and positions (Position, Rotation, Anchor, effect sliders, angles, points, Trim Paths, Roundness, Stroke Width, Repeater, text animator values, mask opacity/feather/expansion) | additive: `own + (leader − leaderRest)` |
+| Colors | exact: the leader's color |
+| Dropdowns (`isDropdownEffect`) and properties whose leader keys are all Hold (checkboxes) | exact |
+
+Proportional copying keeps fades and scale-ups correct for layers whose own
+values differ from the leader's: a follower at 50% opacity fades 0 → 50.
+
+Not copied, and listed as skipped: shape and mask paths, Source Text, Time
+Remap, Marker, Curves and other custom-data parameters, layer pickers, and
+any property that cannot take an expression.
+
+### Matching followers' properties
+
+1. Same path of names and match names (for example
+   `Contents › Rectangle 1 › Rectangle Path 1 › Size`, or effect `Glow` ›
+   `Glow Radius`).
+2. Otherwise, the same match name at the same index among its siblings, so
+   `Rectangle 2` still matches.
+3. Separated Position maps component-wise in both directions: a separated
+   leader can drive a combined follower Position, and the reverse.
+4. A 3D leader driving a 2D follower uses X and Y only.
+
+A property that has no match on a follower, or whose expression slot holds a
+user expression there, is skipped for that follower and reported. Nothing is
+overwritten.
+
+### Generated resources
+
+- One source-free guide Shape layer, `Cascade Controls` (suffix only if
+  needed), with `Delay` (slider) and `Leader` (Layer Control).
+- Every member, the leader included, gets one `Cascade Link` Layer Control.
+- Followers get one owned expression per wired property. The leader gets
+  owned expressions only when Loop is on.
+- Steps, order, Loop, Rest, IDs, and copy kinds live in comments and
+  expression literals, never in controls.
+- Every expression falls back to the property's own `value` on any error,
+  missing control, or missing leader. A rig can stop working, but it never
+  shows an expression error.
+- Re-pointing `Leader` takes effect live for matching paths. Update rescans
+  the new leader's properties and recomputes the steps.
+
+### Actions
+
+- **Create** needs 2+ unlocked layers (2D or 3D, no cameras or lights) and a
+  leader with at least one supported keyed property. The leader is the
+  selected layer that has keyframes, or the first-clicked one when several
+  do. Create is atomic, one undo step, and reports wired and skipped counts.
+- **Update** rescans the leader, wires newly keyed properties, unwires
+  properties that lost their keys, applies From/Loop/Rest, and adds selected
+  layers that are not members yet. It keeps Delay, Delay keys, native keys,
+  and user content. It refuses ambiguous or edited links and duplicates.
+- **Bake** covers the work area with reduced keys after one confirmation
+  (`Bake the work area and remove the live rig?`), for every wired property
+  of every member, the leader's loop included. It verifies before
+  detaching and rolls back on failure.
+- **Remove** runs immediately in one undo step, clears only this rig's
   expressions and links, and keeps controller content the user added.
-- **Ownership** uses `// Cascade:v8:<instance>:<property>` and
-  `CascadeRig:v8;`. Old Cascade and StaggeredWaveAnimator resources are never
-  adopted, changed, or overwritten.
-- Out of scope: 3D, Layer order, horizontal movement, adding members later,
-  other properties, presets, and polling.
+- Every mutation is wrapped in one undo group closed in `finally`.
 
-## Panel
+### Ownership
 
-```
-☑ Y          ☐ Scale
-☐ Rotation   ☐ Opacity
-Order  [ Left → Right ▾ ]
-☑ Loop
-[ Create ]                ← Update when one rig is selected
-[ Bake ] [ Remove ]       ← only for a selected rig
-3 layers ready.
-```
+`// Cascade:v9:<instance>:<property key>` and `CascadeRig:v9;`. v8 rigs and
+older Cascade or StaggeredWaveAnimator resources are never adopted, changed,
+or overwritten. Selecting one shows `Old Cascade found.` and refuses
+mutation.
 
-Selecting a controller or member of one healthy rig loads its settings.
+### Status messages
 
-Buttons are never disabled. A click on a disabled ScriptUI button fires no
-event, not even the `mousedown` refresh, so a button disabled on a stale
-selection swallowed the first click (measured in AE 26.5; see the shared
-skill's `ae-project-rules.md`). Each handler revalidates and reports refusals
-in the status line. Because that refresh can relabel `Create`/`Update` under
-the cursor, a click whose label no longer matches the selection does nothing
-and the status asks for another click.
+Context: `Open a comp.` · `Select 2+ layers.` · `Animate one layer first.` ·
+`No supported properties.` · `6 layers ready.` · `6 layers.` (rig selected) ·
+`Select one Cascade.` · `Rig is incomplete.` · `Old Cascade found.`
 
-## Status messages
+Results: `6 layers created.` · `6 layers updated.` · `6 layers baked.` ·
+`Bake cancelled.` · `6 layers removed.` · `Cascade was not changed.`
 
-`Open a comp.` · `Select 2+ layers.` · `3 layers ready.` ·
-`Choose a property.` · `3 layers created.` · `3 layers updated.` ·
-`3 layers.` · `Select one Cascade.` · `3D is unsupported.` ·
-`Rig is incomplete.` · `3 layers baked.` · `3 layers removed.` ·
-`Cascade was not changed.` · `Bake cancelled.`
-Expected failures use the status line and tooltip. Only unexpected errors show
-an alert.
+Counts of skipped properties appear as `2 skipped` after a result, with the
+names in the tooltip. Only unexpected errors show an alert.
 
-## Tests
+### Out of scope
 
-- `tests/cascade_smoke.js` covers expressions, ownership, orders, 2D output,
-  labels, confirmations, rollback, and the absence of polling.
-- `tests/Cascade-SelfTest.jsx` covers Create, Update, multiple rigs, links,
-  Bake, Remove, rejections, separated Y, and parenting in AE.
-- `tests/Cascade-Order-SelfTest.jsx` covers all five orders, unique steps,
-  ties, and Random stability in AE.
+StaggerIt-style layer shifting (StaggerIt stays a separate tool), depth
+order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
+"keep own colors" mode, presets, and polling.
+
+### Milestones
+
+1. **Property engine:** scan the leader, classify copy kinds, match follower
+   properties, and produce the skip report. Node smoke tests with mock
+   property trees.
+2. **Expression generator:** offsets, Off/Wave/Seq, the shared loop range,
+   Rest, and the additive, proportional, and exact copy kinds. The smoke test
+   evaluates the generated expressions.
+3. **Rig lifecycle:** Create, Update (including adding layers), Bake, and
+   Remove on v9 ownership, with atomic rollback.
+4. **Panel:** layout A, the eight orders, Loop, Rest, and the two-line
+   status.
+5. **Host verification:** AE self-tests for the effect list below, shapes,
+   3D, separated Position, all loop modes, Rest, Bake, and Remove.
+6. **Docs:** rewrite README (no version number) and update AGENTS.md
+   invariants (2D-only and the fixed properties go away).
+
+### Acceptance criteria
+
+- A leader keyed on Position, Scale, Opacity, Gaussian Blur, Fill color, and
+  Rectangle Size drives five followers in every From order. Each starts
+  `Delay` frames apart and ends on its own layout with Rest `End`.
+- These are verified in AE: Gaussian Blur, Fill, Glow, Drop Shadow, Tint, the
+  Transform effect, a Checkbox Control, a Dropdown Menu Control, Trim Paths,
+  and Rectangle Size.
+- Wave and Seq loop seamlessly over their periods, and the leader loops
+  with them.
+- Unsupported or unmatched properties are skipped, reported, and left
+  unchanged. No generated expression ever shows an error.
+- Create, Update, Bake, and Remove are each one undo step, and a forced
+  mid-operation failure rolls back completely.
+- v8 rigs and user expressions are never modified.
+- The panel fits a narrow docked panel and a wide floating one.
+
+### Open questions to verify in AE
+
+- That proportional Scale/Opacity and additive Position feel right in real
+  intros and outros, and whether Rest should default to `End`.
+- How a 3-component Position expression behaves on a 2D layer.
+- Whether hold-only keys are a reliable checkbox signal across effects.
+- Preview speed with many followers and many wired properties.
+
+## Later: ProxRig on the same engine
+
+ProxRig currently has the same limit v8 has (fixed Move, Scale, Rotate,
+Opacity). Once the leader property engine is proven here:
+
+1. **Rewrite ProxRig** so its reaction is a leader pose: the leader is keyed
+   from rest to full reaction, and each target applies that change scaled by
+   the driver's proximity strength. Move (pull toward the driver) is
+   direction-based, so it stays a built-in reaction. This is a ProxRig
+   rewrite with its own plan, ownership version, and full self-test pass.
+2. **Then consider one script with two tabs**, Cascade | Proximity, sharing
+   one engine and one test suite, with each tab keeping its own simple
+   panel. Decide how the shared engine is maintained (one merged file or a
+   build step) at that point.
