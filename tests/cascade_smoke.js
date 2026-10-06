@@ -288,6 +288,21 @@ assert.strictEqual(combinedMatch.targets.length, 1);
 assert.strictEqual(combinedMatch.targets[0].key, "ADBE Transform Group/ADBE Position");
 assert.deepStrictEqual([combinedMatch.targets[0].parts[0].src, combinedMatch.targets[0].parts[0].dst], [-1, 1]);
 
+// Dropdown Menu Controls are pseudo effects with a unique match name per
+// instance, so they match by name and are addressed by index.
+function dropdownLayer(name, uid, keys) {
+    return layer(name, [effectsGroup([namedGroup("Pseudo/@@" + uid, "Menu", [
+        prop({ matchName: "Pseudo/@@" + uid + "-0001", name: "Menu", value: 1, dropdown: true, keys: keys })
+    ])])]);
+}
+var dropdownLeader = dropdownLayer("Menu Leader", "qk79Ggz2Qn+iYY/l9LWCUw", [{ time: 0, value: 1, hold: true }, { time: 1, value: 2, hold: true }]);
+var dropdownScan = api.scanLeader(dropdownLeader, "");
+assert.strictEqual(dropdownScan.sources.length, 1);
+assert.strictEqual(dropdownScan.sources[0].kind, api.KIND_EXACT);
+assert.strictEqual(dropdownScan.sources[0].accessor, '("ADBE Effect Parade")("Menu")(1)');
+var dropdownMatch = api.matchFollower(dropdownLayer("Menu Card", "i5hE7dvzR+qAbAxfNdFoCQ", []), dropdownScan.sources, "");
+assert.strictEqual(dropdownMatch.targets.length, 1, "a dropdown on another layer matches: " + dropdownMatch.skipped.join("|"));
+
 // ---------- Planning ----------
 
 var comp = { time: 0, id: 1 };

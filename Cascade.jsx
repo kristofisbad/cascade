@@ -325,7 +325,7 @@
             var ordinal = 0;
             var sameName = 0;
             for (var j = 0; j < children.length; j++) {
-                if (children[j].matchName === children[i].matchName && j <= i) ordinal++;
+                if (matchKey(children[j].matchName) === matchKey(children[i].matchName) && j <= i) ordinal++;
                 if (children[j].name === children[i].name) sameName++;
             }
             segments.push({
@@ -373,11 +373,22 @@
         return path.join(".");
     }
 
+    // Pseudo effects (Dropdown Menu Control) get a unique match name per
+    // instance, so they are compared without that unique part.
+    function matchKey(matchName) {
+        return String(matchName).replace(/^Pseudo\/@@[A-Za-z0-9+\/=]*/, "Pseudo/@@");
+    }
+
+    function isPseudo(matchName) {
+        return String(matchName).indexOf("Pseudo/") === 0;
+    }
+
     function accessorCode(segments) {
         var code = "";
         for (var i = 0; i < segments.length; i++) {
             var segment = segments[i];
-            if (!segment.indexed) code += "(\"" + escapeExpressionString(segment.matchName) + "\")";
+            if (!segment.indexed && isPseudo(segment.matchName)) code += "(" + segment.index + ")";
+            else if (!segment.indexed) code += "(\"" + escapeExpressionString(segment.matchName) + "\")";
             else if (segment.nameUnique) code += "(\"" + escapeExpressionString(segment.name) + "\")";
             else code += "(" + segment.index + ")";
         }
@@ -387,7 +398,7 @@
     function segmentKey(segments) {
         var parts = [];
         for (var i = 0; i < segments.length; i++) {
-            parts.push(segments[i].matchName + (segments[i].indexed ? "#" + segments[i].ordinal : ""));
+            parts.push(matchKey(segments[i].matchName) + (segments[i].indexed ? "#" + segments[i].ordinal : ""));
         }
         return parts.join("/").replace(/[\r\n]/g, " ");
     }
@@ -410,11 +421,11 @@
             var c;
             if (!segment.indexed) {
                 for (c = 0; c < children.length; c++) {
-                    if (children[c].matchName === segment.matchName) { found = children[c]; break; }
+                    if (matchKey(children[c].matchName) === matchKey(segment.matchName)) { found = children[c]; break; }
                 }
             } else {
                 for (c = 0; c < children.length; c++) {
-                    if (children[c].matchName === segment.matchName &&
+                    if (matchKey(children[c].matchName) === matchKey(segment.matchName) &&
                             children[c].name === segment.name && children[c].nameUnique) {
                         found = children[c];
                         break;
@@ -422,7 +433,7 @@
                 }
                 if (!found) {
                     for (c = 0; c < children.length; c++) {
-                        if (children[c].matchName === segment.matchName &&
+                        if (matchKey(children[c].matchName) === matchKey(segment.matchName) &&
                                 children[c].ordinal === segment.ordinal) {
                             found = children[c];
                             break;

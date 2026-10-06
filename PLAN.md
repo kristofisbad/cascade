@@ -2,10 +2,11 @@
 
 Current plan. Git history holds how it got here.
 
-**Status:** v8 is shipped on `main`. v9 (leader-based Cascade, below) is
-implemented on the `leader-cascade` branch and passes the Node smoke test;
-it has not run in After Effects yet. It merges to `main` only after both AE
-self-tests pass (milestone 5).
+**Status:** v9 (leader-based Cascade, below) is shipped on `main`. On
+2026-10-06 in After Effects 26.5 (JavaScript expression engine) both
+self-tests passed: `Cascade-SelfTest.jsx` 34/34 and
+`Cascade-Order-SelfTest.jsx` 13/13, and the panel screenshots at 180 and 360
+px matched the layout above. v8 is in Git history for older projects.
 
 ## Leader-based Cascade (v9)
 
@@ -219,18 +220,16 @@ StaggerIt-style layer shifting (StaggerIt stays a separate tool), depth
 order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 "keep own colors" mode, presets, and polling.
 
-### Milestones
+### Verification
 
-Milestones 1 to 4 and 6 are implemented on `leader-cascade` and covered by
-`tests/cascade_smoke.js`, which runs the property engine against mock
-property trees and evaluates the generated expressions.
-
-5. **Host verification (open):** run `tests/Cascade-SelfTest.jsx` (34 cases:
-   the effect list below, shapes, 3D, separated Position, all loop modes,
-   layout-pose detection, rollback, Bake, Remove, and the panel at two
-   widths) and `tests/Cascade-Order-SelfTest.jsx` (13 cases: every From order)
-   in After Effects. Fix what fails, check the panel screenshots, then merge
-   to `main`.
+- `tests/cascade_smoke.js` runs the property engine against mock property
+  trees and evaluates the generated expressions in every loop mode.
+- `tests/Cascade-SelfTest.jsx` covers the effect list below, shapes, 3D,
+  separated Position, all loop modes, layout-pose detection, forced
+  rollback, Bake, Remove, and the panel at two widths.
+- `tests/Cascade-Order-SelfTest.jsx` covers every From order and its timing.
+- Still manual: that each action is one undo step (a script cannot trigger
+  Undo), and real mouse clicks in a docked panel.
 
 ### Acceptance criteria
 
@@ -252,9 +251,8 @@ property trees and evaluates the generated expressions.
 
 ### Open questions to verify in AE
 
-- That the match-name call syntax (`layer("ADBE Transform Group")(...)`) and
-  a property's own `valueAtTime()` (pre-expression keys) behave as the
-  expressions assume, in both expression engines.
+- That the expressions also work in the Legacy ExtendScript engine (verified
+  only in the JavaScript engine).
 
 - That proportional Scale/Opacity and additive Position feel right in real
   intros and outros, and how often layout-pose detection guesses wrong.

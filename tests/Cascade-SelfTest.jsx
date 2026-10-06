@@ -42,11 +42,17 @@
         if (!condition) throw new Error(message || "Assertion failed.");
     }
 
+    // In AE ExtendScript, "text" + array is vector math and throws, so
+    // arrays are always formatted with join.
+    function describe(value) {
+        return value instanceof Array ? "[" + value.join(", ") + "]" : String(value);
+    }
+
     function assertNear(actual, expected, epsilon, message) {
         var tolerance = epsilon === undefined ? 0.05 : epsilon;
         if (expected instanceof Array) {
             assertTrue(actual instanceof Array && actual.length >= expected.length,
-                message + " (expected an array, got " + actual + ")");
+                message + " (expected an array, got " + describe(actual) + ")");
             for (var i = 0; i < expected.length; i++) {
                 if (Math.abs(actual[i] - expected[i]) > tolerance) {
                     throw new Error(message + " (component " + i + ": expected " +
@@ -344,6 +350,8 @@
             linearKeys(effectParam(leader, "Drop Shadow", 4), [[0, 40], [1, 0]]);
             linearKeys(effectParam(leader, "Drop Shadow", 1), [[0, [0, 0, 1, 1]], [1, [0, 0, 0, 1]]]);
             linearKeys(effectParam(leader, "Tint", 3), [[0, 100], [1, 0]]);
+            // Tint's own Amount defaults to 100; start the follower at 0.
+            effectParam(card, "Tint", 3).setValue(0);
             var cardTransformStart = effectParam(card, "Transform", 2).value;
             var leaderTransformEnd = transformPosition.value;
             linearKeys(transformPosition, [[0, [leaderTransformEnd[0], leaderTransformEnd[1] + 100]], [1, leaderTransformEnd]]);
@@ -356,7 +364,8 @@
             var rig = create(comp, layers);
             assertTrue(rig.skipped.length === 0, "Skipped: " + rig.skipped.join(" / "));
             var mid = DELAY + 0.5;
-            assertNear(at(effectParam(card, "Gaussian Blur", 1), mid), 15, 0.1, "Gaussian Blur");
+            assertNear(at(effectParam(card, "Gaussian Blur", 1), mid), at(effectParam(card, "Gaussian Blur", 1), 3) + 15, 0.1,
+                "Gaussian Blur");
             assertNear(at(effectParam(card, "Glow", 3), mid), at(effectParam(card, "Glow", 3), 3) + 20, 0.1, "Glow Radius");
             assertNear(at(effectParam(card, "Drop Shadow", 4), mid), at(effectParam(card, "Drop Shadow", 4), 3) + 20, 0.1, "Drop Shadow Distance");
             assertNear(at(effectParam(card, "Drop Shadow", 1), mid), [0, 0, 0.5, 1], 0.01, "Drop Shadow Color");
@@ -600,7 +609,8 @@
             var layers = addRow(comp, 2, "Card");
             animateIntro(layers[0]);
             var rig = create(comp, layers, "left", "wave");
-            var samples = [0, 0.3, 0.77, 1.4, 2.2, 3];
+            // Baked keys are exact on frames; Wave jumps between two frames.
+            var samples = [0, 0.28, 0.76, 1.4, 2.2, 3];
             var expected = [];
             for (var i = 0; i < samples.length; i++) {
                 expected.push([at(position(layers[0]), samples[i]), at(position(layers[2]), samples[i]),
@@ -777,13 +787,16 @@
             selectLayers(comp, layers);
             var widths = [180, 360];
             for (var i = 0; i < widths.length; i++) {
-                var win = new Window("palette", "Cascade Panel Test");
+                var win = new Window("palette", "Cascade Panel Test", undefined, { resizeable: true });
                 var ui = api.buildPanel(win);
-                win.preferredSize.width = widths[i];
                 ui.refresh();
                 win.layout.layout(true);
+                // Resize the way a docked panel does.
+                win.size = [widths[i], win.size.height];
                 win.layout.resize();
-                assertTrue(ui.actionButton.size.width >= widths[i] - 40, "Create does not fill the panel width.");
+                assertTrue(win.size.width >= widths[i] - 2, "The test window is " + win.size.width + " wide, not " + widths[i] + ".");
+                assertTrue(ui.actionButton.size.width >= win.size.width - 40, "Create is " + ui.actionButton.size.width +
+                    " wide in a " + win.size.width + " panel.");
                 if (unattended && $.global.AE_SELFTEST.keepOpen) {
                     $.global.AE_SELFTEST.keepOpen(win, "panel-" + widths[i]);
                 } else {
