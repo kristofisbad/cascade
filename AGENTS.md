@@ -47,8 +47,10 @@ cp tests/Cascade-Order-SelfTest.jsx /tmp/Cascade-order-selftest.js && node --che
 
 Run both JSX self-tests in After Effects for host verification, from WSL with
 `node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`.
-Both harnesses follow the unattended `AE_SELFTEST` contract. Check first that
-no other agent is using the shared AE session. The self-test sets
+Both harnesses follow the unattended `AE_SELFTEST` contract. The runner holds
+the shared AE session lease (`figma-to-ae-auto-session.lock` in Windows
+`%TEMP%`) and exits 3 while another run holds it: wait, and never remove or
+rename another run's lease. Never send JSX to AE outside the runner. The self-test sets
 `$.global.__CASCADE_TEST_FAIL__` to force a rollback; keep that hook in
 `applyPlan`. Review the final diff, commit only Cascade task files, and push
 the current branch to its upstream after verification.
