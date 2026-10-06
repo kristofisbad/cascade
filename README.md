@@ -1,36 +1,58 @@
-# Cascade.jsx (v8)
+# Cascade.jsx
 
-Creates a staggered 2D wave across selected layers using Y, Scale, Rotation,
-Opacity, or any combination.
+Animate one layer, and Cascade makes the other selected layers copy that
+animation one after another. Any keyed property works: position, scale,
+opacity, effects, colors, shape sizes, trim paths, and more.
 
 ## Quick start
 
-1. Select at least two unlocked 2D visual layers.
-2. Choose the properties, one of the five Order modes, and whether to Loop.
-3. Click **Create**.
-4. Adjust **Progress**, **Delay**, and the selected amount controls on
-   **Cascade Controls**.
+1. Animate one layer, the **leader**, with ordinary keyframes and easing.
+2. Select it together with the layers that should follow it.
+3. Choose **From** and **Loop**, then click **Create**.
+4. Adjust **Delay** (frames between layers) on **Cascade Controls**.
 
-Select the Controls layer or any member to change the properties, Order, or
-Loop setting with **Update**. Use **Bake** to turn the work-area result into
-ordinary keyframes, or **Remove** to restore the animation beneath the live
-rig.
+The leader keeps its keys. Edit its keys or easing at any time and every
+follower updates.
 
-## Order modes
+## Panel
 
-- **Left → Right**
-- **Right → Left**
-- **Center → Out**
-- **Edges → In**
-- **Random**
+- **From** sets where the motion starts: Left, Right, Center, Edges, Top,
+  Bottom, Leader (outward from the leader), or Random.
+- **Loop**: Off plays once. Wave repeats each layer forever. Seq plays the
+  whole sequence, then restarts it one Delay after the last layer finishes.
+- **Create** becomes **Update** when a Cascade is selected. Update picks up
+  newly keyed leader properties, From and Loop changes, and any extra layers
+  you selected with the rig.
+- **Bake** turns the work area into ordinary keyframes and removes the live
+  rig. **Remove** restores the original layers.
 
-Random keeps its assigned sequence during ordinary updates.
+The status area shows the leader and how many properties and layers are
+wired. Hover it for details, such as properties that were skipped.
+
+## How followers copy the leader
+
+Followers copy the leader's change, not its values, so each layer keeps its
+own place and look:
+
+- Position, rotation, effect values, and similar properties move by the same
+  amount as the leader.
+- Scale, opacity, and rectangle or ellipse size change in proportion, so a
+  layer at 50% opacity fades from 0 to 50.
+- Colors, checkboxes, and dropdowns take the leader's exact value.
+
+Cascade detects whether your animation ends at the layers' layout (an intro)
+or starts there (an outro). If it guesses wrong, toggle **Start at layout** on
+Cascade Controls.
 
 ## Notes
 
-Cascade v8 is 2D only. A selection containing a locked or 3D layer, an
-unsupported layer, an existing Cascade member, or a property with an existing
-expression is rejected without changing the selection.
-
-Cascade v8 does not adopt older Cascade rigs. Use the matching earlier script
-from this repository's Git history when an older project needs editing.
+- Shape and mask paths, Source Text, Time Remap, and markers are not copied.
+  A follower property that has its own expression, or that the follower does
+  not have, is skipped and left unchanged.
+- If a leader property has its own expression, such as `loopOut()`, followers
+  copy its result and Cascade does not loop it.
+- **Leader** on Cascade Controls can point at another layer. Matching
+  properties follow it right away; click Update to rescan it.
+- Cameras, lights, and locked layers cannot join a Cascade.
+- Older Cascade rigs are left untouched. Use the earlier script from this
+  repository's Git history to edit them.

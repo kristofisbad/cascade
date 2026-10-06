@@ -2,11 +2,12 @@
 
 Current plan. Git history holds how it got here.
 
-**Status:** v8 is shipped (see README) and stays as is until the next version
-ships. The next version, internally v9, is planned below and not implemented
-yet.
+**Status:** v8 is shipped on `main`. v9 (leader-based Cascade, below) is
+implemented on the `leader-cascade` branch and passes the Node smoke test;
+it has not run in After Effects yet. It merges to `main` only after both AE
+self-tests pass (milestone 5).
 
-## Next version: leader-based Cascade
+## Leader-based Cascade (v9)
 
 ### Problem
 
@@ -110,16 +111,19 @@ the last key (the animation ends at the layout, an intro) or the first key
 
 ### How properties are copied
 
-Wired properties are the leader properties that have keyframes and pass AE's
-own checks (`canSetExpression` and a numeric, spatial, or color value type).
+Wired properties are the leader properties that have two or more keyframes
+(a single key is not animation) and pass AE's own checks (`canSetExpression` and a numeric, spatial, or color value type).
 Each follower gets the leader's change relative to the layout pose (`leaderRest` is the leader's value at that key):
 
 | Kind | Follower value |
 |---|---|
-| Scale, Opacity, Rectangle/Ellipse Size | proportional: `own × leader ÷ leaderRest` per component (additive when that component's rest is 0) |
+| Scale, Opacity (layer and shape-group transform, Fill and Stroke opacity), Rectangle/Ellipse Size | proportional: `own × leader ÷ leaderRest` per component (additive when that component's rest is 0) |
 | Other numbers and positions (Position, Rotation, Anchor, effect sliders, angles, points, Trim Paths, Roundness, Stroke Width, Repeater, text animator values, mask opacity/feather/expansion) | additive: `own + (leader − leaderRest)` |
 | Colors | exact: the leader's color |
-| Dropdowns (`isDropdownEffect`) and properties whose leader keys are all Hold (checkboxes) | exact |
+| Dropdowns (`isDropdownEffect`) and one-dimensional effect parameters whose leader keys are all Hold (checkboxes) | exact, baked as Hold keys |
+
+Other properties keyed with Hold keep their own kind, so a Hold-keyed
+Position still moves each follower relative to its own layout.
 
 Proportional copying keeps fades and scale-ups correct for layers whose own
 values differ from the leader's: a follower at 50% opacity fades 0 → 50.
@@ -141,7 +145,8 @@ any property that cannot take an expression.
 
 A property that has no match on a follower, or whose expression slot holds a
 user expression there, is skipped for that follower and reported. Nothing is
-overwritten.
+overwritten. A generated expression that AE reports as an error is removed
+again, and that property is reported as skipped.
 
 ### Generated resources
 
@@ -157,7 +162,17 @@ overwritten.
   missing control, or missing leader. A rig can stop working, but it never
   shows an expression error.
 - Re-pointing `Leader` takes effect live for matching paths. Update rescans
-  the new leader's properties and recomputes the steps.
+  the new leader's properties and recomputes the steps. A new leader that is
+  not a member yet joins the rig on Update.
+- Expressions read the leader through match-name paths
+  (`L("ADBE Transform Group")("ADBE Position")`). Children of indexed groups
+  (effects, shape groups, masks, text animators) are addressed by name, or by
+  index when siblings share the name.
+- With Loop on, the leader's loop expression changes the leader only outside
+  its key range. Followers always sample the leader inside that range, so
+  they read its real keys.
+- In Seq, a layer waits at the start pose until its turn and holds its end
+  pose after it finishes, until the whole sequence restarts.
 
 ### Actions
 
@@ -171,8 +186,10 @@ overwritten.
   and user content. It refuses ambiguous or edited links and duplicates.
 - **Bake** covers the work area with reduced keys after one confirmation
   (`Bake the work area and remove the live rig?`), for every wired property
-  of every member, the leader's loop included. It verifies before
-  detaching and rolls back on failure.
+  of every member, the leader's loop included. Keys inside the work area are
+  replaced by the baked result; keys outside it are kept. It samples
+  everything first, verifies before detaching, and on failure restores the
+  original keys (with their easing) and expressions.
 - **Remove** runs immediately in one undo step, clears only this rig's
   expressions and links, and keeps controller content the user added.
 - Every mutation is wrapped in one undo group closed in `finally`.
@@ -204,20 +221,16 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 
 ### Milestones
 
-1. **Property engine:** scan the leader, classify copy kinds, match follower
-   properties, and produce the skip report. Node smoke tests with mock
-   property trees.
-2. **Expression generator:** offsets, Off/Wave/Seq, the shared loop range,
-   the layout pose and its live override, and the additive, proportional, and exact copy kinds. The smoke test
-   evaluates the generated expressions.
-3. **Rig lifecycle:** Create, Update (including adding layers), Bake, and
-   Remove on v9 ownership, with atomic rollback.
-4. **Panel:** layout A, the eight orders, Loop, and the two-line
-   status.
-5. **Host verification:** AE self-tests for the effect list below, shapes,
-   3D, separated Position, all loop modes, layout-pose detection, Bake, and Remove.
-6. **Docs:** rewrite README (no version number) and update AGENTS.md
-   invariants (2D-only and the fixed properties go away).
+Milestones 1 to 4 and 6 are implemented on `leader-cascade` and covered by
+`tests/cascade_smoke.js`, which runs the property engine against mock
+property trees and evaluates the generated expressions.
+
+5. **Host verification (open):** run `tests/Cascade-SelfTest.jsx` (34 cases:
+   the effect list below, shapes, 3D, separated Position, all loop modes,
+   layout-pose detection, rollback, Bake, Remove, and the panel at two
+   widths) and `tests/Cascade-Order-SelfTest.jsx` (13 cases: every From order)
+   in After Effects. Fix what fails, check the panel screenshots, then merge
+   to `main`.
 
 ### Acceptance criteria
 
@@ -238,6 +251,10 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 - The panel fits a narrow docked panel and a wide floating one.
 
 ### Open questions to verify in AE
+
+- That the match-name call syntax (`layer("ADBE Transform Group")(...)`) and
+  a property's own `valueAtTime()` (pre-expression keys) behave as the
+  expressions assume, in both expression engines.
 
 - That proportional Scale/Opacity and additive Position feel right in real
   intros and outros, and how often layout-pose detection guesses wrong.

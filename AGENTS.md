@@ -14,14 +14,19 @@ the canonical source.
 
 ## Product invariants
 
-- Cascade v8 supports unlocked 2D visual layers only.
-- Current ownership uses only `// Cascade:v8:` expressions and
-  `CascadeRig:v8;` metadata. Do not adopt, migrate, bake, remove, or overwrite
-  old Cascade or StaggeredWaveAnimator resources.
+- Cascade v9 is leader-based: followers copy any supported keyed property of
+  one leader layer. Unlocked 2D and 3D layers can join; cameras and lights
+  cannot.
+- Current ownership uses only `// Cascade:v9:<instance>:<key>` expressions and
+  `CascadeRig:v9;` metadata. Do not adopt, migrate, bake, remove, or overwrite
+  v8 or older Cascade or StaggeredWaveAnimator resources.
+- Every generated expression falls back to the property's own `value` on any
+  error, and is checked through `expressionError` after it is assigned.
 - Preserve user-authored expressions, effects, keyframes, comments, layer
   state, names, order, and parenting.
-- Keep Create and Update atomic, keep Bake and Remove scoped to the current
-  instance, and wrap mutations in one undo group reached through `finally`.
+- Keep Create and Update atomic (`applyPlan` journals every change), keep
+  Bake and Remove scoped to the current instance, and wrap mutations in one
+  undo group reached through `finally`.
 - Keep host code ES3-compatible and use `\uXXXX` escapes for non-ASCII string
   literals.
 
@@ -41,7 +46,9 @@ cp tests/Cascade-Order-SelfTest.jsx /tmp/Cascade-order-selftest.js && node --che
 ```
 
 Run both JSX self-tests in After Effects for host verification, from WSL with
-`node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
-once the harnesses follow the skill's unattended `AE_SELFTEST` contract. Review the
-final diff, commit only Cascade task files, and push the current branch to its
-upstream after verification.
+`node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`.
+Both harnesses follow the unattended `AE_SELFTEST` contract. Check first that
+no other agent is using the shared AE session. The self-test sets
+`$.global.__CASCADE_TEST_FAIL__` to force a rollback; keep that hook in
+`applyPlan`. Review the final diff, commit only Cascade task files, and push
+the current branch to its upstream after verification.

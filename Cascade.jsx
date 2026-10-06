@@ -1,65 +1,67 @@
 // Run via File > Scripts > Run Script File...
 // Or place in Support Files/Scripts/ScriptUI Panels and restart After Effects.
-// Cascade v8
+// Cascade v9
 
 (function Cascade(thisObj) {
 
     // ========== CONSTANTS ==========
 
     var PANEL_NAME = "Cascade";
-    var EXPRESSION_TAG = "// Cascade:v8";
-    var RIG_LINE_PREFIX = "CascadeRig:v8;";
+    var EXPRESSION_PREFIX = "// Cascade:v9:";
+    var HOLD_LINE = "// hold";
+    var RIG_LINE_PREFIX = "CascadeRig:v9;";
+    var OLD_RIG_LINE_PREFIX = "CascadeRig:";
+    var OLD_EXPRESSION_PREFIX = "// Cascade:";
     var CONTROL_NAME = "Cascade Controls";
     var LINK_NAME = "Cascade Link";
-    var ANIMATION_NAME = "Progress";
     var DELAY_NAME = "Delay";
+    var LEADER_NAME = "Leader";
+    var LAYOUT_NAME = "Start at layout";
     var DEFAULT_DELAY_FRAMES = 4;
-    var DEFAULT_DURATION = 1.0;
     var MAX_BAKE_SAMPLES = 20000;
+    var KIND_ADD = 0;
+    var KIND_SCALE = 1;
+    var KIND_EXACT = 2;
+    var SEPARATOR = " \u203A ";
     var instanceCounter = 0;
 
-    var PROPERTY_DEFS = [
-        {
-            id: "y",
-            label: "Y",
-            effectName: "Y",
-            effectMatchName: "ADBE Slider Control",
-            defaultAmount: 50,
-            tolerance: 0.1
-        },
-        {
-            id: "scale",
-            label: "Scale",
-            effectName: "Scale",
-            effectMatchName: "ADBE Slider Control",
-            defaultAmount: 10,
-            tolerance: 0.05
-        },
-        {
-            id: "rotation",
-            label: "Rotation",
-            effectName: "Rotation",
-            effectMatchName: "ADBE Angle Control",
-            defaultAmount: 30,
-            tolerance: 0.1
-        },
-        {
-            id: "opacity",
-            label: "Opacity",
-            effectName: "Opacity",
-            effectMatchName: "ADBE Slider Control",
-            defaultAmount: -50,
-            tolerance: 0.05
-        }
-    ];
-
     var ORDER_DEFS = [
-        { id: "left", label: "Left \u2192 Right" },
-        { id: "right", label: "Right \u2192 Left" },
-        { id: "center", label: "Center \u2192 Out" },
-        { id: "edges", label: "Edges \u2192 In" },
+        { id: "left", label: "Left" },
+        { id: "right", label: "Right" },
+        { id: "center", label: "Center" },
+        { id: "edges", label: "Edges" },
+        { id: "top", label: "Top" },
+        { id: "bottom", label: "Bottom" },
+        { id: "leader", label: "Leader" },
         { id: "random", label: "Random" }
     ];
+
+    var LOOP_DEFS = [
+        { id: "off", label: "Off" },
+        { id: "wave", label: "Wave" },
+        { id: "seq", label: "Seq" }
+    ];
+
+    var CONTROLLER_EFFECTS = [
+        { name: DELAY_NAME, matchName: "ADBE Slider Control" },
+        { name: LEADER_NAME, matchName: "ADBE Layer Control" },
+        { name: LAYOUT_NAME, matchName: "ADBE Checkbox Control" }
+    ];
+
+    // Proportional copying keeps fades and scale-ups relative to each
+    // follower's own value.
+    var PROPORTIONAL_MATCH_NAMES = [
+        "ADBE Scale",
+        "ADBE Opacity",
+        "ADBE Vector Rect Size",
+        "ADBE Vector Ellipse Size",
+        "ADBE Vector Scale",
+        "ADBE Vector Group Opacity",
+        "ADBE Vector Fill Opacity",
+        "ADBE Vector Stroke Opacity"
+    ];
+
+    var UNCOPIED_MATCH_NAMES = ["ADBE Time Remapping", "ADBE Marker"];
 
     // ========== GENERAL HELPERS ==========
 
@@ -69,6 +71,13 @@
             if (error.description) return String(error.description);
         } catch (descriptionError) {}
         return String(error);
+    }
+
+    // An expected refusal: a short status plus details for the tooltip.
+    function refusal(shortText, detailText) {
+        var error = new Error(detailText || shortText);
+        error.cascadeShort = shortText;
+        return error;
     }
 
     function withUndoGroup(name, callback) {
@@ -93,6 +102,11 @@
         return result;
     }
 
+    function copyValue(value) {
+        if (!(value instanceof Array)) return value;
+        return copyArray(value);
+    }
+
     function numberLiteral(value) {
         if (Math.abs(value) < 0.0000001) value = 0;
         return String(Math.round(value * 1000000) / 1000000);
@@ -106,53 +120,39 @@
             .replace(/\n/g, "\\n");
     }
 
-    function layerCountText(count) {
-        return count + " layer" + (count === 1 ? "" : "s");
+    function countText(count, noun, plural) {
+        return count + " " + (count === 1 ? noun : plural || noun + "s");
     }
 
-    function propertyDef(id) {
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            if (PROPERTY_DEFS[i].id === id) return PROPERTY_DEFS[i];
-        }
-        return null;
+    function propertyCountText(count) {
+        return countText(count, "property", "properties");
     }
 
-    function selectedPropertyIds(checkboxes) {
-        var ids = [];
-        for (var i = 0; i < checkboxes.length; i++) {
-            if (checkboxes[i].value) ids.push(PROPERTY_DEFS[i].id);
+    function defIndex(defs, id) {
+        for (var i = 0; i < defs.length; i++) {
+            if (defs[i].id === id) return i;
         }
-        return ids;
+        return -1;
     }
 
-    function orderIndex(id) {
-        for (var i = 0; i < ORDER_DEFS.length; i++) {
-            if (ORDER_DEFS[i].id === id) return i;
-        }
-        return 0;
+    function validateDefId(defs, id, what) {
+        if (defIndex(defs, id) === -1) throw new Error("Choose a valid Cascade " + what + ".");
     }
 
-    function validateOrderId(id) {
-        for (var i = 0; i < ORDER_DEFS.length; i++) {
-            if (ORDER_DEFS[i].id === id) return;
+    function sameLayer(first, second) {
+        try {
+            return first.index === second.index &&
+                first.containingComp.id === second.containingComp.id;
+        } catch (error) {
+            return false;
         }
-        throw new Error("Choose a valid Cascade order.");
     }
 
-    function normalizedPropertyIds(ids) {
-        var result = [];
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            if (arrayIndexOf(ids, PROPERTY_DEFS[i].id) !== -1) {
-                result.push(PROPERTY_DEFS[i].id);
-            }
+    function layerInList(layers, layer) {
+        for (var i = 0; i < layers.length; i++) {
+            if (sameLayer(layers[i], layer)) return i;
         }
-        return result;
-    }
-
-    function validatePropertyIds(ids) {
-        for (var i = 0; i < ids.length; i++) {
-            if (!propertyDef(ids[i])) throw new Error("Unknown Cascade property: " + ids[i] + ".");
-        }
+        return -1;
     }
 
     // ========== OWNERSHIP METADATA ==========
@@ -192,60 +192,80 @@
 
     function buildRigLine(data) {
         var line = RIG_LINE_PREFIX + "id=" + data.id + ";role=" + data.role + ";";
-        if (data.loop !== undefined) line += "loop=" + (data.loop ? "1" : "0") + ";";
         if (data.order !== undefined) line += "order=" + data.order + ";";
+        if (data.loop !== undefined) line += "loop=" + data.loop + ";";
+        if (data.wired !== undefined) line += "wired=" + data.wired + ";";
         if (data.step !== undefined) line += "step=" + data.step + ";";
-        if (data.maxStep !== undefined) line += "maxStep=" + data.maxStep + ";";
-        if (data.linkName) line += "link=" + data.linkName + ";";
-        if (data.props) line += "props=" + data.props.join(",") + ";";
+        if (data.link) line += "link=" + data.link + ";";
         return line;
     }
 
-    function writeRigData(layer, data) {
-        var userComment = stripRigLine(layer.comment);
+    function rigComment(comment, data) {
+        var userComment = stripRigLine(comment);
         var line = buildRigLine(data);
-        layer.comment = userComment === "" ? line : userComment + "\n" + line;
-    }
-
-    function clearRigData(layer) {
-        layer.comment = stripRigLine(layer.comment);
+        return userComment === "" ? line : userComment + "\n" + line;
     }
 
     function expressionFirstLine(expression) {
-        var newline = String(expression || "").indexOf("\n");
-        return newline === -1 ? String(expression || "") : String(expression || "").substring(0, newline);
-    }
-
-    function expressionIsOurs(property) {
-        try {
-            var expression = String(property.expression || "");
-            return expression.indexOf(EXPRESSION_TAG + ":") === 0;
-        } catch (error) {
-            return false;
-        }
+        var text = String(expression || "");
+        var newline = text.indexOf("\n");
+        return newline === -1 ? text : text.substring(0, newline);
     }
 
     function expressionInstanceId(expression) {
         var first = expressionFirstLine(expression);
-        var prefix = EXPRESSION_TAG + ":";
-        if (first.indexOf(prefix) !== 0) return "";
-        var rest = first.substring(prefix.length);
+        if (first.indexOf(EXPRESSION_PREFIX) !== 0) return "";
+        var rest = first.substring(EXPRESSION_PREFIX.length);
         var colon = rest.indexOf(":");
         return colon === -1 ? "" : rest.substring(0, colon);
     }
 
-    function expressionKind(expression) {
+    function expressionKey(expression) {
         var first = expressionFirstLine(expression);
-        var prefix = EXPRESSION_TAG + ":";
-        if (first.indexOf(prefix) !== 0) return "";
-        var rest = first.substring(prefix.length);
+        if (first.indexOf(EXPRESSION_PREFIX) !== 0) return "";
+        var rest = first.substring(EXPRESSION_PREFIX.length);
         var colon = rest.indexOf(":");
         return colon === -1 ? "" : rest.substring(colon + 1);
     }
 
-    function expressionOwnedBy(expression, instanceId, kind) {
-        if (expressionInstanceId(expression) !== instanceId) return false;
-        return !kind || expressionKind(expression) === kind;
+    function expressionOwnedBy(expression, instanceId) {
+        return instanceId !== "" && expressionInstanceId(expression) === instanceId;
+    }
+
+    function expressionIsHold(expression) {
+        var lines = splitCommentLines(expression);
+        return lines.length > 1 && lines[1] === HOLD_LINE;
+    }
+
+    function isOldCascadeExpression(expression) {
+        var text = String(expression || "");
+        if (text.indexOf("StaggeredWaveAnimator") !== -1) return true;
+        return text.indexOf(OLD_EXPRESSION_PREFIX) === 0 && text.indexOf(EXPRESSION_PREFIX) !== 0;
+    }
+
+    function isOldRigComment(comment) {
+        var lines = splitCommentLines(comment);
+        for (var i = 0; i < lines.length; i++) {
+            if (lines[i].indexOf(OLD_RIG_LINE_PREFIX) === 0 && lines[i].indexOf(RIG_LINE_PREFIX) !== 0) return true;
+            if (lines[i].indexOf("StaggeredWaveAnimator") !== -1) return true;
+        }
+        return false;
+    }
+
+    // Old rigs are detected only to refuse mutation. Every Cascade version
+    // before v9 kept its expressions on transform properties.
+    function hasOldCascade(layer) {
+        try {
+            if (isOldRigComment(layer.comment)) return true;
+        } catch (commentError) {}
+        var transform = transformGroup(layer);
+        if (!transform) return false;
+        for (var i = 1; i <= transform.numProperties; i++) {
+            try {
+                if (isOldCascadeExpression(transform.property(i).expression)) return true;
+            } catch (propertyError) {}
+        }
+        return false;
     }
 
     function instanceExists(comp, id) {
@@ -265,282 +285,600 @@
         return id;
     }
 
-    // ========== PROPERTY AND EFFECT HELPERS ==========
+    // ========== PROPERTY TREE ==========
 
     function transformGroup(layer) {
         try { return layer.property("ADBE Transform Group"); } catch (error) { return null; }
-    }
-
-    function targetDescriptor(layer, kind) {
-        var transform = transformGroup(layer);
-        if (!transform) return null;
-        var property = null;
-        try {
-            if (kind === "y") {
-                property = transform.property("ADBE Position");
-                if (property && property.isSeparationLeader && property.dimensionsSeparated) {
-                    property = property.getSeparationFollower(1);
-                    return property ? { property: property, outputKind: "yScalar" } : null;
-                }
-                return property ? { property: property, outputKind: "yVector" } : null;
-            }
-            if (kind === "scale") property = transform.property("ADBE Scale");
-            else if (kind === "rotation") property = transform.property("ADBE Rotate Z");
-            else if (kind === "opacity") property = transform.property("ADBE Opacity");
-        } catch (error) {
-            return null;
-        }
-        return property ? { property: property, outputKind: kind } : null;
     }
 
     function effectsGroup(layer) {
         try { return layer.property("ADBE Effect Parade"); } catch (error) { return null; }
     }
 
-    function effectMatches(effect, matchName) {
-        try { return effect && effect.matchName === matchName; } catch (error) { return false; }
+    function isIndexedGroup(group) {
+        try { return group.propertyType === PropertyType.INDEXED_GROUP; } catch (error) { return false; }
     }
 
-    function findEffect(layer, name, matchName) {
-        var effects = effectsGroup(layer);
-        if (!effects) return null;
-        for (var i = 1; i <= effects.numProperties; i++) {
-            var effect = effects.property(i);
-            if (effect.name === name && (!matchName || effectMatches(effect, matchName))) return effect;
-        }
-        return null;
+    function isLeafProperty(property) {
+        try { return property.propertyType === PropertyType.PROPERTY; } catch (error) { return false; }
     }
 
-    function effectMatchCount(layer, name, matchName) {
-        var effects = effectsGroup(layer);
-        if (!effects || !name) return 0;
+    // One step of a property path. Children of indexed groups (effects,
+    // shape groups, masks, text animators) are named by the user, so they
+    // are identified by name and by their position among same-type siblings.
+    function childSegments(group) {
         var count = 0;
-        for (var i = 1; i <= effects.numProperties; i++) {
-            var effect = effects.property(i);
-            if (effect.name === name &&
-                    (!matchName || effectMatches(effect, matchName))) {
-                count++;
+        try { count = group.numProperties; } catch (countError) { return []; }
+        var indexed = isIndexedGroup(group);
+        var children = [];
+        var i;
+        for (i = 1; i <= count; i++) {
+            var child = null;
+            try { child = group.property(i); } catch (childError) {}
+            var matchName = "";
+            var name = "";
+            try { matchName = child.matchName; name = child.name; } catch (nameError) {}
+            children.push({ property: child, index: i, matchName: matchName, name: name });
+        }
+        var segments = [];
+        for (i = 0; i < children.length; i++) {
+            var ordinal = 0;
+            var sameName = 0;
+            for (var j = 0; j < children.length; j++) {
+                if (children[j].matchName === children[i].matchName && j <= i) ordinal++;
+                if (children[j].name === children[i].name) sameName++;
             }
+            segments.push({
+                property: children[i].property,
+                index: children[i].index,
+                matchName: children[i].matchName,
+                name: children[i].name,
+                ordinal: ordinal,
+                indexed: indexed,
+                nameUnique: sameName === 1
+            });
         }
-        return count;
+        return segments;
     }
 
-    function findUniqueEffect(layer, name, matchName) {
-        if (effectMatchCount(layer, name, matchName) !== 1) return null;
-        return findEffect(layer, name, matchName);
+    function walkProperties(group, path, segments, visit) {
+        var children = childSegments(group);
+        for (var i = 0; i < children.length; i++) {
+            var child = children[i];
+            if (!child.property) continue;
+            var childPath = path.concat([child.index]);
+            var childSegs = segments.concat([{
+                matchName: child.matchName,
+                name: child.name,
+                index: child.index,
+                ordinal: child.ordinal,
+                indexed: child.indexed,
+                nameUnique: child.nameUnique
+            }]);
+            if (isLeafProperty(child.property)) visit(child.property, childPath, childSegs);
+            else walkProperties(child.property, childPath, childSegs, visit);
+        }
     }
 
-    function uniqueEffectName(layer, baseName) {
-        var name = baseName;
-        var suffix = 2;
-        while (findEffect(layer, name, null)) {
-            name = baseName + " " + suffix;
-            suffix++;
+    function propertyAtPath(layer, path) {
+        var current = layer;
+        for (var i = 0; i < path.length; i++) {
+            current = current.property(path[i]);
+            if (!current) return null;
         }
-        return name;
+        return current;
     }
 
-    function countLayersNamed(comp, name) {
-        var count = 0;
-        for (var i = 1; i <= comp.numLayers; i++) {
-            if (comp.layer(i).name === name) count++;
-        }
-        return count;
+    function pathText(path) {
+        return path.join(".");
     }
 
-    function uniqueControlName(comp) {
-        var name = CONTROL_NAME;
-        var suffix = 2;
-        while (countLayersNamed(comp, name) > 0) {
-            name = CONTROL_NAME + " " + suffix;
-            suffix++;
+    function accessorCode(segments) {
+        var code = "";
+        for (var i = 0; i < segments.length; i++) {
+            var segment = segments[i];
+            if (!segment.indexed) code += "(\"" + escapeExpressionString(segment.matchName) + "\")";
+            else if (segment.nameUnique) code += "(\"" + escapeExpressionString(segment.name) + "\")";
+            else code += "(" + segment.index + ")";
         }
-        return name;
+        return code;
     }
 
-    function addNamedEffect(layer, matchName, name) {
-        var effects = effectsGroup(layer);
-        if (!effects || !effects.canAddProperty(matchName)) {
-            throw new Error("Cascade controls cannot be added to " + layer.name + ".");
+    function segmentKey(segments) {
+        var parts = [];
+        for (var i = 0; i < segments.length; i++) {
+            parts.push(segments[i].matchName + (segments[i].indexed ? "#" + segments[i].ordinal : ""));
         }
-        var existing = findEffect(layer, name, null);
-        if (existing) {
-            if (!effectMatches(existing, matchName)) {
-                throw new Error(name + " has been replaced with an incompatible control.");
-            }
-            return existing;
-        }
-        var effect = effects.addProperty(matchName);
-        effect.name = name;
-        return findEffect(layer, name, matchName);
+        return parts.join("/").replace(/[\r\n]/g, " ");
     }
 
-    function setAndValidateExpression(property, expression) {
-        property.expression = expression;
-        property.expressionEnabled = true;
-        if (property.expressionError !== "") throw new Error(property.expressionError);
+    function segmentLabel(segments) {
+        var names = [];
+        for (var i = 0; i < segments.length; i++) names.push(segments[i].name);
+        return names.join(SEPARATOR);
     }
 
-    function removeEffect(effect) {
-        try { if (effect) effect.remove(); } catch (error) {}
-    }
-
-    function propertyTreeHasUserAnimation(group) {
-        if (!group) return false;
-        var count = 0;
-        try { count = group.numProperties; } catch (countError) { return false; }
-        for (var i = 1; i <= count; i++) {
-            var property = null;
-            try { property = group.property(i); } catch (propertyError) {}
-            if (!property) continue;
-            try {
-                if (property.canSetExpression && property.expression) return true;
-            } catch (expressionError) {}
-            try { if (property.numKeys > 0) return true; } catch (keyError) {}
-            if (propertyTreeHasUserAnimation(property)) return true;
-        }
-        return false;
-    }
-
-    function isGeneratedControllerEffect(effect) {
-        if (!effect) return false;
-        if (effect.name === ANIMATION_NAME) {
-            return effectMatches(effect, "ADBE Slider Control");
-        }
-        if (effect.name === DELAY_NAME) {
-            return effectMatches(effect, "ADBE Slider Control");
-        }
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            if (effect.name === PROPERTY_DEFS[i].effectName) {
-                return effectMatches(effect, PROPERTY_DEFS[i].effectMatchName);
-            }
-        }
-        return false;
-    }
-
-    function generatedEffectHasUserAnimation(effect) {
-        if (!effect || !isGeneratedControllerEffect(effect)) return false;
-        var property = null;
-        try { property = effect.property(1); } catch (propertyError) {}
-        if (!property) return false;
-        try {
-            if (property.canSetExpression && property.expression) return true;
-        } catch (expressionError) {}
-        try {
-            if (effect.name !== ANIMATION_NAME && property.numKeys > 0) {
-                return true;
-            }
-            if (effect.name === ANIMATION_NAME && property.numKeys > 2) {
-                return true;
-            }
-        } catch (keyError) {}
-        return false;
-    }
-
-    function controllerHasUserContent(controller) {
-        if (!controller) return false;
-        if (stripRigLine(controller.comment).replace(/^\s+|\s+$/g, "") !== "") {
-            return true;
-        }
-        try {
-            var markers = controller.property("ADBE Marker");
-            if (markers && markers.numKeys > 0) return true;
-        } catch (markerError) {}
-        try {
-            var vectors = controller.property("ADBE Root Vectors Group");
-            if (vectors && vectors.numProperties > 0) return true;
-        } catch (vectorError) {}
-        try {
-            var masks = controller.property("ADBE Mask Parade");
-            if (masks && masks.numProperties > 0) return true;
-        } catch (maskError) {}
-        var effects = effectsGroup(controller);
-        var seenNames = {};
-        if (effects) {
-            for (var effectIndex = 1;
-                    effectIndex <= effects.numProperties;
-                    effectIndex++) {
-                var effect = effects.property(effectIndex);
-                if (!isGeneratedControllerEffect(effect) ||
-                        seenNames[effect.name]) {
-                    return true;
+    // Follower lookup: the same name and match name, otherwise the same
+    // match name at the same position among same-type siblings.
+    function resolveSegments(layer, segments) {
+        var group = layer;
+        var path = [];
+        for (var i = 0; i < segments.length; i++) {
+            var segment = segments[i];
+            var children = childSegments(group);
+            var found = null;
+            var c;
+            if (!segment.indexed) {
+                for (c = 0; c < children.length; c++) {
+                    if (children[c].matchName === segment.matchName) { found = children[c]; break; }
                 }
-                if (generatedEffectHasUserAnimation(effect)) return true;
-                seenNames[effect.name] = true;
+            } else {
+                for (c = 0; c < children.length; c++) {
+                    if (children[c].matchName === segment.matchName &&
+                            children[c].name === segment.name && children[c].nameUnique) {
+                        found = children[c];
+                        break;
+                    }
+                }
+                if (!found) {
+                    for (c = 0; c < children.length; c++) {
+                        if (children[c].matchName === segment.matchName &&
+                                children[c].ordinal === segment.ordinal) {
+                            found = children[c];
+                            break;
+                        }
+                    }
+                }
             }
+            if (!found || !found.property) return null;
+            path.push(found.index);
+            group = found.property;
         }
-        return propertyTreeHasUserAnimation(transformGroup(controller));
+        return isLeafProperty(group) ? { property: group, path: path } : null;
     }
 
-    function copyValue(value) {
-        if (!(value instanceof Array)) return value;
-        var result = [];
-        for (var i = 0; i < value.length; i++) result.push(value[i]);
-        return result;
+    function transformChild(layer, matchName) {
+        var transform = transformGroup(layer);
+        if (!transform) return null;
+        var property = null;
+        try { property = transform.property(matchName); } catch (error) {}
+        if (!property) return null;
+        return { property: property, path: [transform.propertyIndex, property.propertyIndex] };
+    }
+
+    function layerDimensions(layer) {
+        try { return layer.threeDLayer ? 3 : 2; } catch (error) { return 2; }
+    }
+
+    // ========== PROPERTY ENGINE ==========
+
+    function supportedValueType(type) {
+        return type === PropertyValueType.OneD ||
+            type === PropertyValueType.TwoD ||
+            type === PropertyValueType.ThreeD ||
+            type === PropertyValueType.TwoD_SPATIAL ||
+            type === PropertyValueType.ThreeD_SPATIAL ||
+            type === PropertyValueType.COLOR;
+    }
+
+    function separatedComponent(property) {
+        var matchName = "";
+        try { matchName = property.matchName; } catch (error) {}
+        var match = /^ADBE Position_([012])$/.exec(matchName);
+        return match ? Number(match[1]) : -1;
+    }
+
+    function allKeysHold(property) {
+        try {
+            for (var i = 1; i <= property.numKeys; i++) {
+                if (property.keyInInterpolationType(i) !== KeyframeInterpolationType.HOLD ||
+                        property.keyOutInterpolationType(i) !== KeyframeInterpolationType.HOLD) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function isDropdown(property) {
+        try { return property.isDropdownEffect === true; } catch (error) { return false; }
+    }
+
+    // Leader properties that the separation state hides from the timeline.
+    function hiddenBySeparation(property) {
+        try {
+            if (property.isSeparationLeader && property.dimensionsSeparated) return true;
+            if (property.isSeparationFollower && !property.separationLeader.dimensionsSeparated) return true;
+        } catch (error) {}
+        return false;
+    }
+
+    function sourceRefusal(property, instanceId) {
+        var matchName = "";
+        try { matchName = property.matchName; } catch (nameError) {}
+        if (arrayIndexOf(UNCOPIED_MATCH_NAMES, matchName) !== -1) return "not copied";
+        var type = null;
+        try { type = property.propertyValueType; } catch (typeError) {}
+        if (!supportedValueType(type)) return "not copied";
+        if (!property.canSetExpression) return "cannot take an expression";
+        var expression = String(property.expression || "");
+        if (isOldCascadeExpression(expression) ||
+                (expressionInstanceId(expression) !== "" && !expressionOwnedBy(expression, instanceId))) {
+            return "belongs to another Cascade";
+        }
+        return "";
+    }
+
+    function makeSource(layer, property, path, segments, instanceId) {
+        var matchName = property.matchName;
+        var type = property.propertyValueType;
+        // AE keys checkboxes with Hold only; other Hold keys keep their kind.
+        var checkbox = type === PropertyValueType.OneD && segments[0].matchName === "ADBE Effect Parade" &&
+            allKeysHold(property);
+        var hold = isDropdown(property) || checkbox;
+        var kind = KIND_ADD;
+        if (type === PropertyValueType.COLOR || hold) kind = KIND_EXACT;
+        else if (arrayIndexOf(PROPORTIONAL_MATCH_NAMES, matchName) !== -1) kind = KIND_SCALE;
+        var expression = String(property.expression || "");
+        var inTransform = segments.length === 2 && segments[0].matchName === "ADBE Transform Group";
+        return {
+            key: segmentKey(segments),
+            accessor: accessorCode(segments),
+            label: segmentLabel(segments),
+            path: path,
+            segments: segments,
+            matchName: matchName,
+            valueType: type,
+            kind: kind,
+            hold: hold,
+            userExpression: expression !== "" && !expressionOwnedBy(expression, instanceId) &&
+                property.expressionEnabled,
+            separated: inTransform ? separatedComponent(property) : -1,
+            combinedPosition: inTransform && matchName === "ADBE Position",
+            dimensions: layerDimensions(layer)
+        };
+    }
+
+    // Wired properties: keyed (2+ keys) leader properties that AE lets
+    // Cascade drive with an expression.
+    function scanLeader(layer, instanceId) {
+        var sources = [];
+        var skipped = [];
+        var keyed = 0;
+        walkProperties(layer, [], [], function (property, path, segments) {
+            var keys = 0;
+            try { keys = property.numKeys; } catch (keyError) {}
+            if (keys < 2 || hiddenBySeparation(property)) return;
+            keyed++;
+            var reason = sourceRefusal(property, instanceId);
+            if (reason) {
+                skipped.push(layer.name + SEPARATOR + segmentLabel(segments) + ": " + reason + ".");
+                return;
+            }
+            sources.push(makeSource(layer, property, path, segments, instanceId));
+        });
+        return { sources: sources, skipped: skipped, keyed: keyed };
+    }
+
+    // Maps one leader source onto a follower: [{ property, path, src, dst }],
+    // where src/dst pick a component (-1 is the whole value). An empty list
+    // means the source does not apply (Z on a 2D layer); null means no match.
+    function mapSource(follower, source) {
+        var position;
+        var followerDims = layerDimensions(follower);
+        if (source.separated >= 0) {
+            if (source.separated >= followerDims) return [];
+            position = transformChild(follower, "ADBE Position");
+            if (!position) return null;
+            if (position.property.dimensionsSeparated) {
+                var component = transformChild(follower, "ADBE Position_" + source.separated);
+                return component ? [{ property: component.property, path: component.path, src: -1, dst: -1 }] : null;
+            }
+            return [{ property: position.property, path: position.path, src: -1, dst: source.separated }];
+        }
+        if (source.combinedPosition) {
+            position = transformChild(follower, "ADBE Position");
+            if (!position) return null;
+            if (!position.property.dimensionsSeparated) {
+                return [{ property: position.property, path: position.path, src: -1, dst: -1 }];
+            }
+            var mapped = [];
+            var count = Math.min(source.dimensions, followerDims);
+            for (var k = 0; k < count; k++) {
+                var separated = transformChild(follower, "ADBE Position_" + k);
+                if (separated) mapped.push({ property: separated.property, path: separated.path, src: k, dst: -1 });
+            }
+            return mapped.length > 0 ? mapped : null;
+        }
+        var resolved = resolveSegments(follower, source.segments);
+        return resolved ? [{ property: resolved.property, path: resolved.path, src: -1, dst: -1 }] : null;
+    }
+
+    function isColorType(type) {
+        return type === PropertyValueType.COLOR;
+    }
+
+    function targetRefusal(property, source, part, instanceId) {
+        if (!property.canSetExpression) return "cannot take an expression";
+        var type = null;
+        try { type = property.propertyValueType; } catch (typeError) {}
+        if (!supportedValueType(type)) return "has a different type";
+        if (part.src < 0 && part.dst < 0 && isColorType(type) !== isColorType(source.valueType)) {
+            return "has a different type";
+        }
+        var expression = String(property.expression || "");
+        if (expression !== "" && !expressionOwnedBy(expression, instanceId)) return "has its own expression";
+        return "";
+    }
+
+    function matchFollower(follower, sources, instanceId) {
+        var targets = [];
+        var skipped = [];
+        for (var s = 0; s < sources.length; s++) {
+            var source = sources[s];
+            var mapped = mapSource(follower, source);
+            if (mapped === null) {
+                skipped.push(follower.name + SEPARATOR + source.label + ": no match.");
+                continue;
+            }
+            for (var m = 0; m < mapped.length; m++) {
+                var part = { source: s, src: mapped[m].src, dst: mapped[m].dst };
+                var reason = targetRefusal(mapped[m].property, source, part, instanceId);
+                if (reason) {
+                    skipped.push(follower.name + SEPARATOR + source.label + ": " + reason + ".");
+                    continue;
+                }
+                var target = null;
+                for (var t = 0; t < targets.length; t++) {
+                    if (pathText(targets[t].path) === pathText(mapped[m].path)) target = targets[t];
+                }
+                if (!target) {
+                    target = {
+                        path: mapped[m].path,
+                        key: source.separated >= 0 || source.combinedPosition ?
+                            "ADBE Transform Group/" + mapped[m].property.matchName : source.key,
+                        parts: []
+                    };
+                    targets.push(target);
+                }
+                target.parts.push(part);
+            }
+        }
+        return { targets: targets, skipped: skipped };
+    }
+
+    function leaderTargets(sources) {
+        var targets = [];
+        for (var s = 0; s < sources.length; s++) {
+            if (sources[s].userExpression) continue;
+            targets.push({ path: sources[s].path, key: sources[s].key, parts: [], leaderSource: s });
+        }
+        return targets;
+    }
+
+    // The loop range is shared by every wired property.
+    function sourceRange(leader, sources) {
+        var range = [1000000000, -1000000000];
+        for (var s = 0; s < sources.length; s++) {
+            var property = propertyAtPath(leader, sources[s].path);
+            range[0] = Math.min(range[0], property.keyTime(1));
+            range[1] = Math.max(range[1], property.keyTime(property.numKeys));
+        }
+        return range;
+    }
+
+    function valuesNear(first, second) {
+        return Math.abs(first - second) <= 0.001 * Math.max(1, Math.abs(first), Math.abs(second));
+    }
+
+    function componentOf(value, index) {
+        if (!(value instanceof Array)) return index <= 0 ? value : undefined;
+        return index < 0 ? value[0] : value[index];
+    }
+
+    // Each follower component that equals the leader's first or last key
+    // votes for that end of the animation. Ties keep the intro default.
+    function detectStartAtLayout(comp, leader, sources, entries, range) {
+        var startVotes = 0;
+        var endVotes = 0;
+        function vote(own, first, last) {
+            if (typeof own !== "number" || typeof first !== "number" || typeof last !== "number") return;
+            var atFirst = valuesNear(own, first);
+            var atLast = valuesNear(own, last);
+            if (atFirst && !atLast) startVotes++;
+            else if (atLast && !atFirst) endVotes++;
+        }
+        for (var e = 0; e < entries.length; e++) {
+            for (var t = 0; t < entries[e].targets.length; t++) {
+                var target = entries[e].targets[t];
+                if (target.leaderSource !== undefined) continue;
+                var own = propertyAtPath(entries[e].layer, target.path).valueAtTime(comp.time, true);
+                for (var p = 0; p < target.parts.length; p++) {
+                    var part = target.parts[p];
+                    var source = sources[part.source];
+                    if (source.kind === KIND_EXACT) continue;
+                    var leaderProperty = propertyAtPath(leader, source.path);
+                    var first = leaderProperty.valueAtTime(range[0], true);
+                    var last = leaderProperty.valueAtTime(range[1], true);
+                    if (part.dst >= 0 || part.src >= 0 || !(own instanceof Array)) {
+                        vote(part.dst >= 0 ? own[part.dst] : componentOf(own, -1),
+                            componentOf(first, part.src), componentOf(last, part.src));
+                    } else {
+                        var count = Math.min(own.length, first instanceof Array ? first.length : 1);
+                        for (var c = 0; c < count; c++) {
+                            vote(own[c], componentOf(first, c), componentOf(last, c));
+                        }
+                    }
+                }
+            }
+        }
+        return startVotes > endVotes;
     }
 
     // ========== EXPRESSION GENERATION ==========
 
-    function expressionOutput(outputKind) {
-        if (outputKind === "yScalar") return "base - amount * motion;";
-        if (outputKind === "yVector") {
-            return "[base[0], base[1] - amount * motion];";
+    var EXPRESSION_HELPERS =
+        "function cascadeCopy(v) {\n" +
+        "  if (typeof v == \"number\") return v;\n" +
+        "  var o = [];\n" +
+        "  for (var i = 0; i < v.length; i++) o.push(v[i]);\n" +
+        "  return o;\n" +
+        "}\n" +
+        "function cascadeMix(own, cur, rest, kind) {\n" +
+        "  if (kind == 2) return cur;\n" +
+        "  if (kind == 1 && Math.abs(rest) > 0.000001) return own * cur / rest;\n" +
+        "  return own + cur - rest;\n" +
+        "}\n" +
+        "function cascadeMixAll(own, cur, rest, kind) {\n" +
+        "  if (typeof cur == \"number\") cur = [cur];\n" +
+        "  if (typeof rest == \"number\") rest = [rest];\n" +
+        "  if (typeof own == \"number\") return cascadeMix(own, cur[0], rest[0], kind);\n" +
+        "  var o = [];\n" +
+        "  for (var i = 0; i < own.length; i++) {\n" +
+        "    o.push(i < cur.length ? cascadeMix(own[i], cur[i], rest[i], kind) : own[i]);\n" +
+        "  }\n" +
+        "  return o;\n" +
+        "}\n" +
+        "function cascadePart(v, i) {\n" +
+        "  return i < 0 || typeof v == \"number\" ? v : v[i];\n" +
+        "}\n";
+
+    function rangeFunctionSource(accessors) {
+        var text = "function cascadeRange(L) {\n" +
+            "  var r = [1000000000, -1000000000];\n" +
+            "  var p = null;\n";
+        for (var i = 0; i < accessors.length; i++) {
+            text += "  try { p = L" + accessors[i] + "; if (p.numKeys > 0) { " +
+                "r[0] = Math.min(r[0], p.key(1).time); " +
+                "r[1] = Math.max(r[1], p.key(p.numKeys).time); } } catch (rangeError" + i + ") {}\n";
         }
-        if (outputKind === "scale") {
-            return "[base[0] * (1 + amount * motion / 100), base[1] * (1 + amount * motion / 100)];";
-        }
-        if (outputKind === "rotation") return "base + amount * motion;";
-        if (outputKind === "opacity") return "Math.max(0, Math.min(100, base + amount * motion));";
-        return "base;";
+        return text + "  return r;\n}\n";
     }
 
-    function buildExpression(config) {
-        var link = escapeExpressionString(config.linkName);
-        var amountName = escapeExpressionString(config.amountName);
-        var tag = EXPRESSION_TAG + ":" + config.instanceId + ":" + config.kind;
-        return tag + "\n" +
-            "var base = value;\n" +
-            "var controller = null;\n" +
-            "try { controller = effect(\"" + link + "\")(1); } catch (linkError) {}\n" +
-            "if (controller == null) base;\n" +
-            "else {\n" +
-            "  try {\n" +
-            "    var animation = controller.effect(\"" + ANIMATION_NAME + "\")(1);\n" +
-            "    if (animation.numKeys < 2) base;\n" +
-            "    else {\n" +
-            "      var firstKey = animation.key(1);\n" +
-            "      var lastKey = animation.key(animation.numKeys);\n" +
-            "      var firstTime = firstKey.time;\n" +
-            "      var lastTime = lastKey.time;\n" +
-            "      var duration = Math.max(thisComp.frameDuration, lastTime - firstTime);\n" +
-            "      var firstValue = firstKey.value;\n" +
-            "      var lastValue = lastKey.value;\n" +
-            "      var valueSpan = lastValue - firstValue;\n" +
-            "      if (Math.abs(valueSpan) < 0.000001) base;\n" +
-            "      else {\n" +
-            "        var delayFrames = Math.max(0, controller.effect(\"" + DELAY_NAME + "\")(1).value);\n" +
-            "        var delay = delayFrames * thisComp.frameDuration;\n" +
-            "        var localTime = time - " + numberLiteral(config.step) + " * delay;\n" +
-            "        var sampleTime = localTime;\n" +
-            "        if (" + (config.loop ? "true" : "false") + ") {\n" +
-            "          if (time < firstTime + " + numberLiteral(config.step) + " * delay) sampleTime = firstTime;\n" +
-            "          else {\n" +
-            "            var cycle = Math.max(duration, (" + numberLiteral(config.maxStep) + " + 1) * delay);\n" +
-            "            var phase = (localTime - firstTime) % cycle;\n" +
-            "            if (phase < 0) phase += cycle;\n" +
-            "            sampleTime = firstTime + Math.min(phase, duration);\n" +
-            "          }\n" +
-            "        } else {\n" +
-            "          sampleTime = Math.max(firstTime, Math.min(lastTime, localTime));\n" +
-            "        }\n" +
-            "        var progress = (animation.valueAtTime(sampleTime) - firstValue) / valueSpan;\n" +
-            "        var motion = " + (config.loop ? "Math.sin(progress * Math.PI)" : "1 - progress") + ";\n" +
-            "        var amount = controller.effect(\"" + amountName + "\")(1).value;\n" +
-            "        " + expressionOutput(config.outputKind) + "\n" +
+    // Maps comp time to leader time for a layer at step s. Each layer is
+    // offset by (s - leaderStep) * delay; the leader's own keys play on
+    // [r0, r0 + p] unchanged in every mode.
+    function mapFunctionSource(loopId, leaderStep, maxStep) {
+        var ls = numberLiteral(leaderStep);
+        var text = "function cascadeMap(t, s, r0, p, d) {\n";
+        if (loopId === "wave") {
+            text += "  var x = (t - (s - " + ls + ") * d - r0) % p;\n" +
+                "  if (x < 0) x += p;\n" +
+                "  return r0 + x;\n";
+        } else if (loopId === "seq") {
+            text += "  var c = p + (" + numberLiteral(maxStep) + " + 1) * d;\n" +
+                "  var y = (t - r0 + " + ls + " * d) % c;\n" +
+                "  if (y < 0) y += c;\n" +
+                "  return r0 + Math.max(0, Math.min(p, y - s * d));\n";
+        } else {
+            text += "  return t - (s - " + ls + ") * d;\n";
+        }
+        return text + "}\n";
+    }
+
+    function expressionHeader(instanceId, key, hold) {
+        return EXPRESSION_PREFIX + instanceId + ":" + key + "\n" + (hold ? HOLD_LINE + "\n" : "");
+    }
+
+    function controlRead(name) {
+        return "cascadeCtl.effect(\"" + escapeExpressionString(name) + "\")(1)";
+    }
+
+    function rangeAccessors(sources) {
+        var accessors = [];
+        for (var i = 0; i < sources.length; i++) accessors.push(sources[i].accessor);
+        return accessors;
+    }
+
+    function partCode(part, source, index) {
+        var current = "cascadeCur" + index;
+        var rest = "cascadeRest" + index;
+        var sampleTime = source.userExpression ? "cascadeShiftTime" : "cascadeLoopTime";
+        var kind = String(source.kind);
+        var code = "        var cascadeSrc" + index + " = cascadeLeader" + source.accessor + ";\n" +
+            "        var " + current + " = cascadeSrc" + index + ".valueAtTime(" + sampleTime + ");\n" +
+            "        var " + rest + " = cascadeSrc" + index + ".valueAtTime(cascadeRestTime);\n";
+        if (part.dst >= 0) {
+            code += "        cascadeResult[" + part.dst + "] = cascadeMix(cascadeResult[" + part.dst + "], " +
+                "cascadePart(" + current + ", " + part.src + "), cascadePart(" + rest + ", " + part.src + "), " + kind + ");\n";
+        } else if (part.src >= 0) {
+            code += "        cascadeResult = cascadeMix(cascadeResult, cascadePart(" + current + ", " + part.src + "), " +
+                "cascadePart(" + rest + ", " + part.src + "), " + kind + ");\n";
+        } else {
+            code += "        cascadeResult = cascadeMixAll(cascadeResult, " + current + ", " + rest + ", " + kind + ");\n";
+        }
+        return code;
+    }
+
+    // config: instanceId, key, linkName, step, leaderStep, maxStep, loopId,
+    // sources (all wired leader sources), parts.
+    function buildFollowerExpression(config) {
+        var hold = true;
+        var partsCode = "";
+        for (var p = 0; p < config.parts.length; p++) {
+            var source = config.sources[config.parts[p].source];
+            if (!source.hold) hold = false;
+            partsCode += partCode(config.parts[p], source, p);
+        }
+        var step = numberLiteral(config.step);
+        return expressionHeader(config.instanceId, config.key, hold) +
+            "var cascadeOut = value;\n" +
+            EXPRESSION_HELPERS +
+            rangeFunctionSource(rangeAccessors(config.sources)) +
+            mapFunctionSource(config.loopId, config.leaderStep, config.maxStep) +
+            "try {\n" +
+            "  var cascadeCtl = effect(\"" + escapeExpressionString(config.linkName) + "\")(1);\n" +
+            "  if (cascadeCtl.index != thisLayer.index) {\n" +
+            "    var cascadeLeader = " + controlRead(LEADER_NAME) + ";\n" +
+            "    if (cascadeLeader.index != cascadeCtl.index && cascadeLeader.index != thisLayer.index) {\n" +
+            "      var cascadeR = cascadeRange(cascadeLeader);\n" +
+            "      if (cascadeR[1] >= cascadeR[0]) {\n" +
+            "        var cascadeD = Math.max(0, " + controlRead(DELAY_NAME) + ".value) * thisComp.frameDuration;\n" +
+            "        var cascadeP = Math.max(thisComp.frameDuration, cascadeR[1] - cascadeR[0]);\n" +
+            "        var cascadeRestTime = " + controlRead(LAYOUT_NAME) + ".value > 0.5 ? cascadeR[0] : cascadeR[1];\n" +
+            "        var cascadeLoopTime = cascadeMap(time, " + step + ", cascadeR[0], cascadeP, cascadeD);\n" +
+            "        var cascadeShiftTime = time - (" + step + " - " + numberLiteral(config.leaderStep) + ") * cascadeD;\n" +
+            "        var cascadeResult = cascadeCopy(value);\n" +
+            partsCode +
+            "        cascadeOut = cascadeResult;\n" +
             "      }\n" +
             "    }\n" +
-            "  } catch (cascadeError) { base; }\n" +
-            "}";
+            "  }\n" +
+            "} catch (cascadeError) { cascadeOut = value; }\n" +
+            "cascadeOut;";
+    }
+
+    // The leader loops only outside its own key range, so followers that
+    // sample it inside the range always read its real keys.
+    function buildLeaderExpression(config) {
+        return expressionHeader(config.instanceId, config.key, config.hold) +
+            "var cascadeOut = value;\n" +
+            rangeFunctionSource(rangeAccessors(config.sources)) +
+            mapFunctionSource(config.loopId, config.leaderStep, config.maxStep) +
+            "try {\n" +
+            "  var cascadeCtl = effect(\"" + escapeExpressionString(config.linkName) + "\")(1);\n" +
+            "  if (cascadeCtl.index != thisLayer.index) {\n" +
+            "    var cascadeR = cascadeRange(thisLayer);\n" +
+            "    if (cascadeR[1] > cascadeR[0] && (time < cascadeR[0] - 0.000001 || time > cascadeR[1] + 0.000001)) {\n" +
+            "      var cascadeD = Math.max(0, " + controlRead(DELAY_NAME) + ".value) * thisComp.frameDuration;\n" +
+            "      cascadeOut = valueAtTime(cascadeMap(time, " + numberLiteral(config.leaderStep) +
+            ", cascadeR[0], cascadeR[1] - cascadeR[0], cascadeD));\n" +
+            "    }\n" +
+            "  }\n" +
+            "} catch (cascadeError) { cascadeOut = value; }\n" +
+            "cascadeOut;";
+    }
+
+    function linkNameFromExpression(expression) {
+        var text = String(expression || "");
+        var token = "effect(\"";
+        var start = text.indexOf(token);
+        if (start === -1) return "";
+        start += token.length;
+        var end = text.indexOf("\")", start);
+        return end > start ? text.substring(start, end).replace(/\\\"/g, "\"").replace(/\\\\/g, "\\") : "";
     }
 
     // ========== ORDERING ==========
@@ -624,110 +962,92 @@
         return pointEntryIndex(first) - pointEntryIndex(second);
     }
 
-    function sortPointEntries(entries, orderId) {
+    // origin is the leader's point for the "leader" order.
+    function sortPointEntries(entries, orderId, origin) {
         var sorted = copyArray(entries);
-        var center = pointBoundsCenter(sorted);
+        var center = orderId === "leader" && origin ? origin : pointBoundsCenter(sorted);
         sorted.sort(function (first, second) {
-            if (orderId === "random") {
-                return pointEntryIndex(first) - pointEntryIndex(second);
+            var difference;
+            if (orderId === "random") return pointEntryIndex(first) - pointEntryIndex(second);
+            if (orderId === "center" || orderId === "edges" || orderId === "leader") {
+                difference = pointDistanceSquared(first, center) - pointDistanceSquared(second, center);
+                if (orderId === "edges") difference = -difference;
+            } else if (orderId === "top" || orderId === "bottom") {
+                difference = first.y - second.y;
+                if (orderId === "bottom") difference = -difference;
+            } else {
+                difference = first.x - second.x;
+                if (orderId === "right") difference = -difference;
             }
-            if (orderId === "center" || orderId === "edges") {
-                var distanceDifference = pointDistanceSquared(first, center) -
-                    pointDistanceSquared(second, center);
-                if (orderId === "edges") distanceDifference = -distanceDifference;
-                if (Math.abs(distanceDifference) > 0.0001) return distanceDifference;
-                return pointTieBreak(first, second);
-            }
-            var xDifference = first.x - second.x;
-            if (orderId === "right") xDifference = -xDifference;
-            if (Math.abs(xDifference) > 0.0001) return xDifference;
+            if (Math.abs(difference) > 0.0001) return difference;
             return pointTieBreak(first, second);
         });
         return sorted;
     }
 
-    function sortLayers(comp, layers, orderId) {
-        var entries = [];
-        for (var i = 0; i < layers.length; i++) {
-            var point = orderId === "random" ? [0, 0] :
-                layerVisualCenter(comp, layers[i]);
-            entries.push({ layer: layers[i], x: point[0], y: point[1] });
+    function shuffled(values) {
+        var result = copyArray(values);
+        for (var i = result.length - 1; i > 0; i--) {
+            var randomIndex = Math.floor(Math.random() * (i + 1));
+            var temporary = result[i];
+            result[i] = result[randomIndex];
+            result[randomIndex] = temporary;
         }
-        var sortedEntries = sortPointEntries(entries, orderId);
-        var sortedLayers = [];
-        for (i = 0; i < sortedEntries.length; i++) sortedLayers.push(sortedEntries[i].layer);
-        return sortedLayers;
+        return result;
     }
 
-    function stepIndexes(count, orderId) {
+    // Returns one unique step per layer, aligned with layers. preserved maps
+    // a layer index to its previous Random step; new layers go last.
+    function assignSteps(comp, layers, orderId, leader, preserved) {
         var steps = [];
+        var sequence = [];
         var i;
-        for (i = 0; i < count; i++) steps.push(i);
-        if (orderId === "random" && steps.length > 1) {
-            for (i = steps.length - 1; i > 0; i--) {
-                var randomIndex = Math.floor(Math.random() * (i + 1));
-                var temporary = steps[i];
-                steps[i] = steps[randomIndex];
-                steps[randomIndex] = temporary;
-            }
-        }
-        return steps;
-    }
-
-    function orderPlan(comp, layers, orderId, preservedSteps) {
-        var sorted = sortLayers(comp, layers, orderId);
-        var steps;
-        if (orderId === "random" && preservedSteps) {
-            steps = [];
-            var complete = true;
-            var seenSteps = {};
-            for (var p = 0; p < sorted.length; p++) {
-                var data = parseRigLine(sorted[p].comment);
-                var preserved = preservedSteps[String(sorted[p].index)];
-                if (!data || preserved === undefined || isNaN(preserved) || preserved < 0 ||
-                        preserved >= sorted.length || seenSteps[String(preserved)]) {
-                    complete = false;
-                    break;
+        if (orderId === "random") {
+            var kept = [];
+            var fresh = [];
+            var seen = {};
+            for (i = 0; i < layers.length; i++) {
+                var old = preserved ? preserved[String(layers[i].index)] : undefined;
+                if (old !== undefined && !isNaN(old) && !seen[String(old)]) {
+                    kept.push({ index: i, step: old });
+                    seen[String(old)] = true;
+                } else {
+                    fresh.push(i);
                 }
-                steps.push(preserved);
-                seenSteps[String(preserved)] = true;
             }
-            if (!complete) steps = stepIndexes(sorted.length, orderId);
+            kept.sort(function (first, second) { return first.step - second.step; });
+            for (i = 0; i < kept.length; i++) sequence.push(kept[i].index);
+            sequence = sequence.concat(shuffled(fresh));
         } else {
-            steps = stepIndexes(sorted.length, orderId);
+            var entries = [];
+            for (i = 0; i < layers.length; i++) {
+                var point = layerVisualCenter(comp, layers[i]);
+                entries.push({ layer: layers[i], x: point[0], y: point[1], position: i });
+            }
+            var origin = null;
+            if (leader) {
+                var leaderPoint = layerVisualCenter(comp, leader);
+                origin = [leaderPoint[0], leaderPoint[1]];
+            }
+            var sorted = sortPointEntries(entries, orderId, origin);
+            for (i = 0; i < sorted.length; i++) sequence.push(sorted[i].position);
         }
-        var maxStep = 0;
-        for (var i = 0; i < steps.length; i++) maxStep = Math.max(maxStep, steps[i]);
-        return { layers: sorted, steps: steps, maxStep: maxStep };
+        for (i = 0; i < sequence.length; i++) steps[sequence[i]] = i;
+        return steps;
     }
 
     // ========== RIG DISCOVERY ==========
 
-    function layerExpressionInstanceId(layer) {
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            var descriptor = targetDescriptor(layer, PROPERTY_DEFS[i].id);
-            if (descriptor) {
-                var id = expressionInstanceId(descriptor.property.expression);
-                if (id) return id;
-            }
-        }
-        return "";
-    }
-
     function layerRigId(layer) {
         var data = parseRigLine(layer ? layer.comment : "");
-        if (data && data.id) return data.id;
-        return layerExpressionInstanceId(layer);
+        return data ? data.id : "";
     }
 
     function findControllers(comp, instanceId) {
         var controllers = [];
         for (var i = 1; i <= comp.numLayers; i++) {
             var data = parseRigLine(comp.layer(i).comment);
-            if (data && data.id === instanceId &&
-                    data.role === "controller") {
-                controllers.push(comp.layer(i));
-            }
+            if (data && data.id === instanceId && data.role === "controller") controllers.push(comp.layer(i));
         }
         return controllers;
     }
@@ -737,41 +1057,68 @@
         return controllers.length === 1 ? controllers[0] : null;
     }
 
-    function findRigMembers(comp, instanceId) {
+    function layerHasOwnedExpression(layer, instanceId) {
+        var found = false;
+        walkOwnedExpressions(layer, instanceId, function () { found = true; });
+        return found;
+    }
+
+    // deep also finds layers whose rig line was edited away but that still
+    // hold this instance's expressions.
+    function findRigMembers(comp, instanceId, deep) {
         var members = [];
         for (var i = 1; i <= comp.numLayers; i++) {
             var layer = comp.layer(i);
             var data = parseRigLine(layer.comment);
-            if ((data && data.id === instanceId && data.role === "target") ||
-                    layerExpressionInstanceId(layer) === instanceId) {
+            if (data && data.id === instanceId) {
+                if (data.role === "member") members.push(layer);
+            } else if (deep && layerHasOwnedExpression(layer, instanceId)) {
                 members.push(layer);
             }
         }
         return members;
     }
 
+    function walkOwnedExpressions(layer, instanceId, visit) {
+        walkProperties(layer, [], [], function (property, path) {
+            var expression = "";
+            try { expression = String(property.expression || ""); } catch (error) { return; }
+            if (expressionOwnedBy(expression, instanceId)) visit(property, path, expression);
+        });
+    }
+
+    function layerControlIndex(property) {
+        var value = property.value;
+        return value && value.index ? value.index : Number(value);
+    }
+
+    function controllerLeader(comp, controller) {
+        var leaderEffect = findUniqueEffect(controller, LEADER_NAME, "ADBE Layer Control");
+        if (!leaderEffect) return null;
+        var index = layerControlIndex(leaderEffect.property(1));
+        if (!(index >= 1 && index <= comp.numLayers) || index === controller.index) return null;
+        return comp.layer(index);
+    }
+
     function selectionContext(comp) {
         if (!comp || !(comp instanceof CompItem)) return { mode: "none", count: 0 };
         var selected = comp.selectedLayers;
         var ids = [];
-        var unrigged = 0;
-        var has3D = false;
+        var extras = [];
         for (var i = 0; i < selected.length; i++) {
-            if (selected[i].threeDLayer) has3D = true;
+            if (hasOldCascade(selected[i])) return { mode: "old", count: selected.length };
             var id = layerRigId(selected[i]);
             if (id) {
                 if (arrayIndexOf(ids, id) === -1) ids.push(id);
             } else {
-                unrigged++;
+                extras.push(selected[i]);
             }
         }
-        if (ids.length > 1 || (ids.length === 1 && unrigged > 0)) {
-            return { mode: "mixed", count: selected.length };
-        }
+        if (ids.length > 1) return { mode: "mixed", count: selected.length };
         if (ids.length === 1) {
-            return { mode: "rig", count: selected.length, instanceId: ids[0] };
+            return { mode: "rig", count: selected.length, instanceId: ids[0], extras: extras };
         }
-        return { mode: "new", count: selected.length, has3D: has3D };
+        return { mode: "new", count: selected.length, layers: selected };
     }
 
     function contextSignature(comp, context) {
@@ -779,312 +1126,439 @@
         text += "|" + context.mode + "|" + (context.instanceId || "") + "|";
         if (comp && comp instanceof CompItem) {
             var selected = comp.selectedLayers;
-            for (var i = 0; i < selected.length; i++) {
-                text += selected[i].index + ":" + (selected[i].threeDLayer ? "3" : "2") + ",";
-            }
-            if (context.mode === "rig") {
-                text += "|c" + findControllers(comp, context.instanceId).length;
-                var members = findRigMembers(comp, context.instanceId);
-                text += "|m" + members.length + ":";
-                for (i = 0; i < members.length; i++) {
-                    text += members[i].index + (members[i].threeDLayer ? "3" : "2") + ",";
-                }
-            }
+            for (var i = 0; i < selected.length; i++) text += selected[i].index + ",";
+            text += "|" + comp.numLayers;
         }
         return text;
     }
 
-    // ========== CONTROLLER AND LINK CREATION ==========
+    // ========== EFFECTS AND CONTROLS ==========
 
-    function applyDefaultEase(property) {
-        try {
-            var ease = new KeyframeEase(0, 66.666);
-            property.setTemporalEaseAtKey(1, [ease], [ease]);
-            property.setTemporalEaseAtKey(2, [ease], [ease]);
-        } catch (error) {}
+    function effectMatches(effect, matchName) {
+        try { return effect && effect.matchName === matchName; } catch (error) { return false; }
     }
 
-    function createController(comp, instanceId, propertyIds, loop, orderId) {
-        var controller = null;
-        try {
-            controller = comp.layers.addShape();
-            controller.name = uniqueControlName(comp);
-            controller.guideLayer = true;
-            controller.label = 14;
-            var animation = addNamedEffect(
-                controller,
-                "ADBE Slider Control",
-                ANIMATION_NAME
-            );
-            var animationProperty = animation.property(1);
-            animationProperty.setValueAtTime(comp.time, 0);
-            animationProperty.setValueAtTime(
-                comp.time + DEFAULT_DURATION,
-                100
-            );
-            applyDefaultEase(animationProperty);
-            addNamedEffect(
-                controller,
-                "ADBE Slider Control",
-                DELAY_NAME
-            ).property(1).setValue(DEFAULT_DELAY_FRAMES);
-            validateOrderId(orderId);
-            validatePropertyIds(propertyIds);
-            for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-                var definition = PROPERTY_DEFS[i];
-                if (arrayIndexOf(propertyIds, definition.id) === -1) continue;
-                addNamedEffect(
-                    controller,
-                    definition.effectMatchName,
-                    definition.effectName
-                ).property(1).setValue(definition.defaultAmount);
-            }
-            writeRigData(controller, {
-                id: instanceId,
-                role: "controller",
-                loop: loop,
-                order: orderId,
-                props: propertyIds
-            });
-            return controller;
-        } catch (error) {
-            try { if (controller) controller.remove(); }
-            catch (removeError) {}
-            throw error;
-        }
-    }
-
-    function ensureControllerEffects(controller, propertyIds, startTime, addedNames) {
-        var animation = findEffect(controller, ANIMATION_NAME, "ADBE Slider Control");
-        if (!animation) {
-            animation = addNamedEffect(controller, "ADBE Slider Control", ANIMATION_NAME);
-            animation.property(1).setValueAtTime(startTime, 0);
-            animation.property(1).setValueAtTime(startTime + DEFAULT_DURATION, 100);
-            applyDefaultEase(animation.property(1));
-            addedNames.push(ANIMATION_NAME);
-        }
-        if (!findEffect(controller, DELAY_NAME, "ADBE Slider Control")) {
-            addNamedEffect(controller, "ADBE Slider Control", DELAY_NAME)
-                .property(1).setValue(DEFAULT_DELAY_FRAMES);
-            addedNames.push(DELAY_NAME);
-        }
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            var definition = PROPERTY_DEFS[i];
-            if (arrayIndexOf(propertyIds, definition.id) === -1) continue;
-            if (!findEffect(controller, definition.effectName, definition.effectMatchName)) {
-                addNamedEffect(controller, definition.effectMatchName, definition.effectName)
-                    .property(1).setValue(definition.defaultAmount);
-                addedNames.push(definition.effectName);
-            }
-        }
-    }
-
-    function orderControllerEffects(controller, propertyIds) {
-        var names = [ANIMATION_NAME, DELAY_NAME];
-        for (var i = 0; i < PROPERTY_DEFS.length; i++) {
-            if (arrayIndexOf(propertyIds, PROPERTY_DEFS[i].id) !== -1) {
-                names.push(PROPERTY_DEFS[i].effectName);
-            }
-        }
-        for (i = 0; i < names.length; i++) {
-            var effect = findUniqueEffect(controller, names[i], null);
-            if (!effect) throw new Error("Cascade Controls is incomplete.");
-            if (effect.propertyIndex !== i + 1) effect.moveTo(i + 1);
-        }
-    }
-
-    function controllerEffectSnapshot(controller) {
-        var snapshot = [];
-        var effects = effectsGroup(controller);
-        if (!effects) return snapshot;
+    function findEffect(layer, name, matchName) {
+        var effects = effectsGroup(layer);
+        if (!effects) return null;
         for (var i = 1; i <= effects.numProperties; i++) {
-            snapshot.push(effects.property(i));
+            var effect = effects.property(i);
+            if (effect.name === name && (!matchName || effectMatches(effect, matchName))) return effect;
         }
-        return snapshot;
+        return null;
     }
 
-    function restoreControllerEffectOrder(snapshot) {
-        for (var i = 0; i < snapshot.length; i++) {
-            try {
-                if (snapshot[i].propertyIndex !== i + 1) snapshot[i].moveTo(i + 1);
-            } catch (error) {}
+    function effectMatchCount(layer, name, matchName) {
+        var effects = effectsGroup(layer);
+        if (!effects || !name) return 0;
+        var count = 0;
+        for (var i = 1; i <= effects.numProperties; i++) {
+            var effect = effects.property(i);
+            if (effect.name === name && (!matchName || effectMatches(effect, matchName))) count++;
         }
+        return count;
     }
 
-    function createTargetLink(layer, controller) {
-        var name = uniqueEffectName(layer, LINK_NAME);
-        var effect = null;
-        try {
-            effect = addNamedEffect(layer, "ADBE Layer Control", name);
-            effect.property(1).setValue(controller.index);
-            return name;
-        } catch (error) {
-            removeEffect(effect || findEffect(layer, name, "ADBE Layer Control"));
-            throw error;
-        }
+    function findUniqueEffect(layer, name, matchName) {
+        if (effectMatchCount(layer, name, null) !== 1) return null;
+        return findEffect(layer, name, matchName);
     }
 
-    function targetLink(layer, data) {
-        if (!data || !data.link) return null;
-        return findEffect(layer, data.link, "ADBE Layer Control");
-    }
-
-    function ensureTargetLink(layer, controller, data, addedLinks) {
-        var effect = targetLink(layer, data);
-        if (effect) {
-            var linkProperty = effect.property(1);
-            if (linkProperty.numKeys > 0 || linkProperty.expression) {
-                throw new Error(layer.name +
-                    " has an animated or expression-controlled Cascade Link. Update did not overwrite it.");
-            }
-            var linkedValue = linkProperty.value;
-            var linkedIndex = linkedValue && linkedValue.index ?
-                linkedValue.index : Number(linkedValue);
-            if (linkedIndex !== controller.index) {
-                throw new Error(layer.name +
-                    " has a changed Cascade Link. Restore it or Remove the rig before updating.");
-            }
-            return data.link;
+    function uniqueEffectName(layer, baseName) {
+        var name = baseName;
+        var suffix = 2;
+        while (findEffect(layer, name, null)) {
+            name = baseName + " " + suffix;
+            suffix++;
         }
-        var name = createTargetLink(layer, controller);
-        addedLinks.push({ layer: layer, name: name });
         return name;
+    }
+
+    function uniqueControlName(comp) {
+        var name = CONTROL_NAME;
+        var suffix = 2;
+        var taken = true;
+        while (taken) {
+            taken = false;
+            for (var i = 1; i <= comp.numLayers; i++) {
+                if (comp.layer(i).name === name) taken = true;
+            }
+            if (taken) {
+                name = CONTROL_NAME + " " + suffix;
+                suffix++;
+            }
+        }
+        return name;
+    }
+
+    function removeEffect(effect) {
+        try { if (effect) effect.remove(); } catch (error) {}
+    }
+
+    function addNamedEffect(layer, matchName, name, journal) {
+        var effects = effectsGroup(layer);
+        if (!effects || !effects.canAddProperty(matchName)) {
+            throw refusal(layer.name + " cannot hold Cascade controls.");
+        }
+        var effect = effects.addProperty(matchName);
+        effect.name = name;
+        journal.push(function () { removeEffect(findEffect(layer, name, matchName)); });
+        return findEffect(layer, name, matchName);
+    }
+
+    function propertyIsAnimated(property) {
+        try {
+            if (property.numKeys > 0) return true;
+            if (property.canSetExpression && String(property.expression || "") !== "") return true;
+        } catch (error) {}
+        return false;
+    }
+
+    function isGeneratedControllerEffect(effect) {
+        for (var i = 0; i < CONTROLLER_EFFECTS.length; i++) {
+            if (effect.name === CONTROLLER_EFFECTS[i].name) return effectMatches(effect, CONTROLLER_EFFECTS[i].matchName);
+        }
+        return false;
+    }
+
+    function propertyTreeHasUserAnimation(group) {
+        var found = false;
+        walkProperties(group, [], [], function (property) {
+            if (propertyIsAnimated(property)) found = true;
+        });
+        return found;
+    }
+
+    // Controls stops being disposable once the user adds content to it.
+    function controllerHasUserContent(controller) {
+        if (!controller) return false;
+        if (stripRigLine(controller.comment).replace(/^\s+|\s+$/g, "") !== "") return true;
+        try {
+            var markers = controller.property("ADBE Marker");
+            if (markers && markers.numKeys > 0) return true;
+        } catch (markerError) {}
+        try {
+            var vectors = controller.property("ADBE Root Vectors Group");
+            if (vectors && vectors.numProperties > 0) return true;
+        } catch (vectorError) {}
+        try {
+            var masks = controller.property("ADBE Mask Parade");
+            if (masks && masks.numProperties > 0) return true;
+        } catch (maskError) {}
+        var effects = effectsGroup(controller);
+        var seenNames = {};
+        if (effects) {
+            for (var i = 1; i <= effects.numProperties; i++) {
+                var effect = effects.property(i);
+                if (!isGeneratedControllerEffect(effect) || seenNames[effect.name]) return true;
+                seenNames[effect.name] = true;
+                var property = null;
+                try { property = effect.property(1); } catch (propertyError) {}
+                if (property && propertyIsAnimated(property)) return true;
+            }
+        }
+        return propertyTreeHasUserAnimation(transformGroup(controller));
+    }
+
+    function setPropertyValue(property, value, journal) {
+        var before = property.value;
+        property.setValue(value);
+        journal.push(function () { try { property.setValue(before); } catch (error) {} });
+    }
+
+    function createController(comp, instanceId, journal) {
+        var controller = comp.layers.addShape();
+        journal.push(function () { try { controller.remove(); } catch (error) {} });
+        controller.name = uniqueControlName(comp);
+        controller.guideLayer = true;
+        controller.label = 14;
+        controller.comment = buildRigLine({ id: instanceId, role: "controller" });
+        return controller;
+    }
+
+    function ensureControllerEffects(controller, journal) {
+        for (var i = 0; i < CONTROLLER_EFFECTS.length; i++) {
+            var definition = CONTROLLER_EFFECTS[i];
+            if (findEffect(controller, definition.name, definition.matchName)) continue;
+            var effect = addNamedEffect(controller, definition.matchName, definition.name, journal);
+            if (definition.name === DELAY_NAME) effect.property(1).setValue(DEFAULT_DELAY_FRAMES);
+        }
+        for (i = 0; i < CONTROLLER_EFFECTS.length; i++) {
+            var ordered = findEffect(controller, CONTROLLER_EFFECTS[i].name, CONTROLLER_EFFECTS[i].matchName);
+            if (ordered && ordered.propertyIndex !== i + 1) ordered.moveTo(i + 1);
+        }
+    }
+
+    function linkTargetsController(effect, controller) {
+        var property = effect.property(1);
+        if (property.numKeys > 0 || String(property.expression || "") !== "") return false;
+        return layerControlIndex(property) === controller.index;
     }
 
     // ========== VALIDATION ==========
 
-    function validatePropertyTarget(layer, propertyId, instanceId) {
-        var descriptor = targetDescriptor(layer, propertyId);
-        if (!descriptor || !descriptor.property || !descriptor.property.canSetExpression) {
-            throw new Error(layer.name + " cannot use Cascade " + propertyDef(propertyId).label + ".");
+    function layerRefusal(layer) {
+        try {
+            if ((typeof CameraLayer !== "undefined" && layer instanceof CameraLayer) ||
+                    (typeof LightLayer !== "undefined" && layer instanceof LightLayer)) {
+                return refusal("Cameras and lights cannot join.", layer.name + " is a camera or light.");
+            }
+        } catch (typeError) {}
+        if (layer.locked) return refusal(layer.name + " is locked.");
+        var effects = effectsGroup(layer);
+        if (!effects || !effects.canAddProperty("ADBE Layer Control")) {
+            return refusal(layer.name + " cannot hold Cascade controls.");
         }
-        var expression = String(descriptor.property.expression || "");
-        if (expression !== "" && !expressionOwnedBy(expression, instanceId, propertyId)) {
-            throw new Error(
-                layer.name + " already has a " + propertyDef(propertyId).label +
-                " expression. Cascade did not replace it."
-            );
-        }
-        return descriptor;
+        if (hasOldCascade(layer)) return refusal("Old Cascade found.", layer.name + " belongs to an older Cascade.");
+        if (layerRigId(layer)) return refusal("Select one Cascade.", layer.name + " already belongs to Cascade.");
+        return null;
     }
 
-    function validateNewLayers(layers, propertyIds) {
-        if (!layers || layers.length < 2) throw new Error("Select at least 2 layers.");
-        if (propertyIds.length === 0) throw new Error("Choose at least one property to animate.");
+    function validateNewLayers(layers) {
         for (var i = 0; i < layers.length; i++) {
-            if (layers[i].threeDLayer) throw new Error("3D is unsupported.");
-            if (layers[i].locked) throw new Error(layers[i].name + " is locked.");
-            var effects = effectsGroup(layers[i]);
-            if (!effects || !effects.canAddProperty("ADBE Layer Control")) {
-                throw new Error(layers[i].name + " cannot hold Cascade controls.");
-            }
-            if (layerRigId(layers[i])) throw new Error(layers[i].name + " already belongs to Cascade.");
-            for (var p = 0; p < propertyIds.length; p++) validatePropertyTarget(layers[i], propertyIds[p], "");
+            var problem = layerRefusal(layers[i]);
+            if (problem) throw problem;
         }
     }
 
-    function validateUpdateControlIdentity(controller, members, instanceId) {
-        var names = [ANIMATION_NAME, DELAY_NAME];
-        for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-            names.push(PROPERTY_DEFS[p].effectName);
+    // The leader is the first-clicked selected layer with a wired property.
+    function chooseLeader(layers) {
+        var keyedSkips = null;
+        for (var i = 0; i < layers.length; i++) {
+            var scan = scanLeader(layers[i], "");
+            if (scan.sources.length > 0) return { layer: layers[i], scan: scan };
+            if (scan.keyed > 0 && !keyedSkips) keyedSkips = scan.skipped;
         }
-        for (var n = 0; n < names.length; n++) {
-            if (effectMatchCount(controller, names[n], null) > 1) {
-                throw new Error(
-                    "Cascade Controls contains duplicate \"" + names[n] +
-                    "\" controls. Rename the extra control before updating."
-                );
-            }
-        }
-        for (var i = 0; i < members.length; i++) {
-            var data = parseRigLine(members[i].comment);
-            var linkName = data && data.link ? data.link :
-                linkNameFromOwnedExpression(members[i], instanceId);
-            if (linkName && effectMatchCount(
-                    members[i],
-                    linkName,
-                    "ADBE Layer Control"
-                ) > 1) {
-                throw new Error(
-                    members[i].name + " contains duplicate Cascade Link " +
-                    "controls. Rename the extra control before updating."
-                );
-            }
-        }
+        if (keyedSkips) throw refusal("No supported properties.", keyedSkips.join("\n"));
+        throw refusal("Animate one layer first.", "Key any property on one layer, then select it with the others.");
     }
 
-    function validateBakeRig(comp, instanceId) {
+    function validateRig(comp, instanceId, requireLinks) {
         var controllers = findControllers(comp, instanceId);
-        var members = findRigMembers(comp, instanceId);
-        if (controllers.length !== 1 || members.length < 1) {
-            throw new Error("Rig is incomplete.");
+        if (controllers.length !== 1) {
+            throw refusal("Rig is incomplete.", controllers.length > 1 ?
+                "This Cascade has duplicate Controls layers. Use Remove to detach them safely." :
+                "Cascade Controls is missing. Use Remove to clean up.");
         }
         var controller = controllers[0];
-        var controllerData = parseRigLine(controller.comment);
-        if (!controllerData || controllerData.role !== "controller") {
-            throw new Error("Rig is incomplete.");
-        }
-        validateUpdateControlIdentity(controller, members, instanceId);
-        var progress = findUniqueEffect(controller, ANIMATION_NAME, "ADBE Slider Control");
-        if (!progress || progress.property(1).numKeys < 2 ||
-                !findUniqueEffect(controller, DELAY_NAME, "ADBE Slider Control")) {
-            throw new Error("Rig is incomplete.");
-        }
-        var propertyIds = currentRigPropertyIds(members, instanceId);
-        if (propertyIds.length < 1) throw new Error("Rig is incomplete.");
-        for (var p = 0; p < propertyIds.length; p++) {
-            var definition = propertyDef(propertyIds[p]);
-            if (!findUniqueEffect(controller, definition.effectName, definition.effectMatchName)) {
-                throw new Error("Rig is incomplete.");
+        for (var e = 0; e < CONTROLLER_EFFECTS.length; e++) {
+            var definition = CONTROLLER_EFFECTS[e];
+            var count = effectMatchCount(controller, definition.name, null);
+            if (count > 1) {
+                throw refusal("Rig is incomplete.", "Cascade Controls has duplicate \"" + definition.name +
+                    "\" controls. Rename the extra control.");
+            }
+            if (requireLinks && !findUniqueEffect(controller, definition.name, definition.matchName)) {
+                throw refusal("Rig is incomplete.", "Cascade Controls is missing \"" + definition.name + "\".");
             }
         }
+        var leader = controllerLeader(comp, controller);
+        if (!leader) throw refusal("Rig is incomplete.", "The Leader layer is missing. Choose one on Cascade Controls.");
+        var members = findRigMembers(comp, instanceId, false);
         for (var i = 0; i < members.length; i++) {
-            if (members[i].threeDLayer) throw new Error("3D is unsupported.");
             var data = parseRigLine(members[i].comment);
-            if (!data || data.id !== instanceId || data.role !== "target" || !data.link) {
-                throw new Error("Rig is incomplete.");
+            var linkName = data.link || LINK_NAME;
+            var linkCount = effectMatchCount(members[i], linkName, null);
+            if (linkCount > 1) {
+                throw refusal("Rig is incomplete.", members[i].name + " has duplicate Cascade Links.");
             }
-            var link = findUniqueEffect(members[i], data.link, "ADBE Layer Control");
-            if (!link) throw new Error("Rig is incomplete.");
-            var linkProperty = link.property(1);
-            if (linkProperty.numKeys > 0 || String(linkProperty.expression || "") !== "") {
-                throw new Error("Rig is incomplete.");
+            var link = findUniqueEffect(members[i], linkName, "ADBE Layer Control");
+            if (linkCount === 1 && (!link || !linkTargetsController(link, controller))) {
+                throw refusal("Rig is incomplete.", members[i].name + " has an edited Cascade Link.");
             }
-            var linkedValue = linkProperty.value;
-            var linkedIndex = linkedValue && linkedValue.index ?
-                linkedValue.index : Number(linkedValue);
-            if (linkedIndex !== controller.index) throw new Error("Rig is incomplete.");
-            for (p = 0; p < propertyIds.length; p++) {
-                var descriptor = targetDescriptor(members[i], propertyIds[p]);
-                if (!descriptor || !expressionOwnedBy(
-                        descriptor.property.expression,
-                        instanceId,
-                        propertyIds[p])) {
-                    throw new Error("Rig is incomplete.");
-                }
+            if (linkCount === 0 && requireLinks) {
+                throw refusal("Rig is incomplete.", members[i].name + " is missing its Cascade Link.");
             }
         }
-        return { controller: controller, members: members };
+        return { controller: controller, members: members, leader: leader };
     }
 
     // ========== CREATE AND UPDATE ==========
 
-    function propertySnapshot(layer, propertyId) {
-        var descriptor = targetDescriptor(layer, propertyId);
-        if (!descriptor) return null;
+    // Planning reads the project only. It returns everything apply needs:
+    // the wired sources, each layer's targets and step, and the layout pose.
+    function planRig(comp, leader, layers, orderId, loopId, preserved, instanceId, scan) {
+        if (!scan) scan = scanLeader(leader, instanceId);
+        if (scan.sources.length === 0) {
+            if (scan.keyed > 0) throw refusal("No supported properties.", scan.skipped.join("\n"));
+            throw refusal("Animate one layer first.", leader.name + " has no keyframes.");
+        }
+        var sources = scan.sources;
+        var skipped = copyArray(scan.skipped);
+        var steps = assignSteps(comp, layers, orderId, leader, preserved);
+        var leaderIndex = layerInList(layers, leader);
+        var entries = [];
+        var followerTargets = 0;
+        for (var i = 0; i < layers.length; i++) {
+            var targets;
+            if (i === leaderIndex) {
+                targets = loopId === "off" ? [] : leaderTargets(sources);
+            } else {
+                var matched = matchFollower(layers[i], sources, instanceId);
+                targets = matched.targets;
+                skipped = skipped.concat(matched.skipped);
+                followerTargets += targets.length;
+            }
+            entries.push({ layer: layers[i], step: steps[i], targets: targets });
+        }
+        if (followerTargets === 0) {
+            throw refusal("No supported properties.", "No other layer has a matching property.\n" + skipped.join("\n"));
+        }
+        var range = sourceRange(leader, sources);
+        for (i = 0; i < sources.length; i++) {
+            if (sources[i].userExpression) {
+                skipped.push(leader.name + SEPARATOR + sources[i].label +
+                    ": has its own expression, copied without Cascade looping.");
+            }
+        }
         return {
-            property: descriptor.property,
-            expression: String(descriptor.property.expression || ""),
-            enabled: descriptor.property.expressionEnabled
+            leader: leader,
+            leaderStep: steps[leaderIndex],
+            maxStep: layers.length - 1,
+            sources: sources,
+            entries: entries,
+            skipped: skipped,
+            range: range,
+            startAtLayout: detectStartAtLayout(comp, leader, sources, entries, range),
+            orderId: orderId,
+            loopId: loopId
         };
     }
 
-    function restorePropertySnapshot(snapshot) {
-        if (!snapshot) return;
-        try {
-            snapshot.property.expression = snapshot.expression;
-            if (snapshot.expression !== "") snapshot.property.expressionEnabled = snapshot.enabled;
-        } catch (error) {}
+    function targetExpression(plan, entry, target, instanceId, linkName) {
+        if (target.leaderSource !== undefined) {
+            return buildLeaderExpression({
+                instanceId: instanceId,
+                key: target.key,
+                hold: plan.sources[target.leaderSource].hold,
+                linkName: linkName,
+                leaderStep: plan.leaderStep,
+                maxStep: plan.maxStep,
+                loopId: plan.loopId,
+                sources: plan.sources
+            });
+        }
+        return buildFollowerExpression({
+            instanceId: instanceId,
+            key: target.key,
+            linkName: linkName,
+            step: entry.step,
+            leaderStep: plan.leaderStep,
+            maxStep: plan.maxStep,
+            loopId: plan.loopId,
+            sources: plan.sources,
+            parts: target.parts
+        });
+    }
+
+    function setExpressionJournaled(layer, path, expression, journal) {
+        var property = propertyAtPath(layer, path);
+        var before = String(property.expression || "");
+        var enabled = property.expressionEnabled;
+        journal.push(function () {
+            try {
+                var current = propertyAtPath(layer, path);
+                current.expression = before;
+                if (before !== "") current.expressionEnabled = enabled;
+            } catch (error) {}
+        });
+        property.expression = expression;
+        if (expression !== "") property.expressionEnabled = true;
+        return property;
+    }
+
+    function setCommentJournaled(layer, comment, journal) {
+        var before = String(layer.comment || "");
+        journal.push(function () { try { layer.comment = before; } catch (error) {} });
+        layer.comment = comment;
+    }
+
+    function ensureLink(layer, controller, journal) {
+        var data = parseRigLine(layer.comment);
+        var name = data && data.link ? data.link : "";
+        if (name && findEffect(layer, name, "ADBE Layer Control")) return name;
+        name = uniqueEffectName(layer, LINK_NAME);
+        var effect = addNamedEffect(layer, "ADBE Layer Control", name, journal);
+        effect.property(1).setValue(controller.index);
+        return name;
+    }
+
+    // Applies a plan in one undo group. Every change is journaled first, so
+    // a failure anywhere restores the project exactly.
+    function applyPlan(comp, plan, instanceId, existingController, undoName) {
+        var journal = [];
+        var controller = existingController;
+        var skipped = copyArray(plan.skipped);
+        withUndoGroup(undoName, function () {
+            var lockStates = [];
+            try {
+                if (controller && controller.locked) {
+                    lockStates.push(controller);
+                    controller.locked = false;
+                }
+                if (!controller) controller = createController(comp, instanceId, journal);
+                ensureControllerEffects(controller, journal);
+                setPropertyValue(findEffect(controller, LEADER_NAME, "ADBE Layer Control").property(1),
+                    plan.leader.index, journal);
+                var layout = findEffect(controller, LAYOUT_NAME, "ADBE Checkbox Control").property(1);
+                if (!propertyIsAnimated(layout)) setPropertyValue(layout, plan.startAtLayout ? 1 : 0, journal);
+                var linkNames = [];
+                var e;
+                for (e = 0; e < plan.entries.length; e++) {
+                    linkNames.push(ensureLink(plan.entries[e].layer, controller, journal));
+                }
+                for (e = 0; e < plan.entries.length; e++) {
+                    var entry = plan.entries[e];
+                    var wanted = {};
+                    for (var t = 0; t < entry.targets.length; t++) wanted[pathText(entry.targets[t].path)] = true;
+                    var stale = [];
+                    walkOwnedExpressions(entry.layer, instanceId, function (property, path) {
+                        if (!wanted[pathText(path)]) stale.push(path);
+                    });
+                    for (var s = 0; s < stale.length; s++) setExpressionJournaled(entry.layer, stale[s], "", journal);
+                    for (t = 0; t < entry.targets.length; t++) {
+                        var target = entry.targets[t];
+                        var expression = targetExpression(plan, entry, target, instanceId, linkNames[e]);
+                        var property = setExpressionJournaled(entry.layer, target.path, expression, journal);
+                        var problem = "";
+                        try { problem = String(property.expressionError || ""); } catch (errorReadError) {}
+                        if (problem !== "") {
+                            journal.pop()();
+                            skipped.push(entry.layer.name + SEPARATOR + property.name + ": " + problem);
+                        }
+                    }
+                    setCommentJournaled(entry.layer, rigComment(entry.layer.comment, {
+                        id: instanceId,
+                        role: "member",
+                        step: entry.step,
+                        link: linkNames[e]
+                    }), journal);
+                }
+                setCommentJournaled(controller, rigComment(controller.comment, {
+                    id: instanceId,
+                    role: "controller",
+                    order: plan.orderId,
+                    loop: plan.loopId,
+                    wired: plan.sources.length
+                }), journal);
+                // The self-test forces a failure here to prove full rollback.
+                if (typeof $ !== "undefined" && $.global && $.global.__CASCADE_TEST_FAIL__ === undoName) {
+                    throw new Error("Forced test failure.");
+                }
+                selectLayers(comp, [controller]);
+            } catch (error) {
+                for (var j = journal.length - 1; j >= 0; j--) {
+                    try { journal[j](); } catch (rollbackError) {}
+                }
+                if (!existingController) controller = null;
+                throw error;
+            } finally {
+                for (var l = 0; l < lockStates.length; l++) {
+                    try { lockStates[l].locked = true; } catch (lockError) {}
+                }
+            }
+        });
+        return { controller: controller, skipped: skipped };
     }
 
     function selectLayers(comp, layers) {
@@ -1094,251 +1568,74 @@
         } catch (error) {}
     }
 
-    function selectController(controller) {
-        try {
-            var comp = controller.containingComp;
-            selectLayers(comp, [controller]);
-            var animation = findEffect(controller, ANIMATION_NAME, "ADBE Slider Control");
-            if (animation) animation.property(1).selected = true;
-        } catch (error) {}
-    }
-
-    function createRig(comp, layers, propertyIds, loop, orderId) {
-        validateOrderId(orderId);
-        validatePropertyIds(propertyIds);
-        propertyIds = normalizedPropertyIds(propertyIds);
-        validateNewLayers(layers, propertyIds);
+    function createRig(comp, layers, orderId, loopId) {
+        validateDefId(ORDER_DEFS, orderId, "order");
+        validateDefId(LOOP_DEFS, loopId, "loop");
+        if (!layers || layers.length < 2) throw refusal("Select 2+ layers.");
+        layers = copyArray(layers);
+        validateNewLayers(layers);
+        var chosen = chooseLeader(layers);
         var instanceId = newInstanceId(comp);
-        var plan = orderPlan(comp, layers, orderId, null);
-        var snapshots = [];
-        var originalComments = [];
-        var addedLinks = [];
-        var controller = null;
-        for (var i = 0; i < layers.length; i++) {
-            originalComments.push({ layer: layers[i], comment: String(layers[i].comment || "") });
-            for (var p = 0; p < propertyIds.length; p++) snapshots.push(propertySnapshot(layers[i], propertyIds[p]));
-        }
-
-        withUndoGroup("Create Cascade", function () {
-            try {
-                controller = createController(comp, instanceId, propertyIds, loop, orderId);
-                for (i = 0; i < plan.layers.length; i++) {
-                    var layer = plan.layers[i];
-                    var linkName = createTargetLink(layer, controller);
-                    addedLinks.push({ layer: layer, name: linkName });
-                    for (p = 0; p < propertyIds.length; p++) {
-                        var propertyId = propertyIds[p];
-                        var descriptor = validatePropertyTarget(layer, propertyId, "");
-                        var definition = propertyDef(propertyId);
-                        setAndValidateExpression(descriptor.property, buildExpression({
-                            instanceId: instanceId,
-                            kind: propertyId,
-                            outputKind: descriptor.outputKind,
-                            linkName: linkName,
-                            amountName: definition.effectName,
-                            step: plan.steps[i],
-                            maxStep: plan.maxStep,
-                            loop: loop
-                        }));
-                    }
-                    writeRigData(layer, {
-                        id: instanceId,
-                        role: "target",
-                        step: plan.steps[i],
-                        maxStep: plan.maxStep,
-                        linkName: linkName,
-                        props: propertyIds
-                    });
-                }
-                selectController(controller);
-            } catch (error) {
-                for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
-                for (var l = addedLinks.length - 1; l >= 0; l--) {
-                    removeEffect(findEffect(addedLinks[l].layer, addedLinks[l].name, "ADBE Layer Control"));
-                }
-                for (var c = 0; c < originalComments.length; c++) {
-                    try { originalComments[c].layer.comment = originalComments[c].comment; } catch (commentError) {}
-                }
-                try { if (controller) controller.remove(); } catch (controllerError) {}
-                throw error;
-            }
-        });
-        return { instanceId: instanceId, controller: controller, count: layers.length };
+        var plan = planRig(comp, chosen.layer, layers, orderId, loopId, null, instanceId, chosen.scan);
+        var applied = applyPlan(comp, plan, instanceId, null, "Create Cascade");
+        return {
+            instanceId: instanceId,
+            controller: applied.controller,
+            leader: plan.leader,
+            count: layers.length,
+            wired: plan.sources.length,
+            skipped: applied.skipped,
+            startAtLayout: plan.startAtLayout
+        };
     }
 
-    function currentRigPropertyIds(members, instanceId) {
-        var ids = [];
-        for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-            var propertyId = PROPERTY_DEFS[p].id;
-            for (var i = 0; i < members.length; i++) {
-                var descriptor = targetDescriptor(members[i], propertyId);
-                if (descriptor && expressionOwnedBy(descriptor.property.expression, instanceId, propertyId)) {
-                    ids.push(propertyId);
-                    break;
-                }
-            }
+    // Update rescans the leader, rewires, applies From and Loop, re-detects
+    // the layout pose, and adds the extra layers.
+    function updateRig(comp, instanceId, orderId, loopId, extraLayers) {
+        validateDefId(ORDER_DEFS, orderId, "order");
+        validateDefId(LOOP_DEFS, loopId, "loop");
+        var rig = validateRig(comp, instanceId, false);
+        var members = copyArray(rig.members);
+        var extras = extraLayers ? copyArray(extraLayers) : [];
+        if (layerInList(members, rig.leader) === -1 && layerInList(extras, rig.leader) === -1) {
+            extras.push(rig.leader);
         }
-        return ids;
-    }
-
-    function updateRig(comp, instanceId, propertyIds, loop, orderId) {
-        validateOrderId(orderId);
-        validatePropertyIds(propertyIds);
-        propertyIds = normalizedPropertyIds(propertyIds);
-        var controllerCopies = findControllers(comp, instanceId);
-        if (controllerCopies.length > 1) {
-            throw new Error(
-                "This Cascade rig has duplicate Controls layers. " +
-                "Use Remove to detach the ambiguous copies safely."
-            );
+        for (var i = 0; i < members.length; i++) {
+            if (members[i].locked) throw refusal(members[i].name + " is locked.");
         }
-        var controller = controllerCopies.length === 1 ?
-            controllerCopies[0] : null;
-        var members = findRigMembers(comp, instanceId);
-        if (!controller) throw new Error("Cascade Controls is missing. Use Remove to clean up this damaged rig.");
-        if (members.length < 2) throw new Error("This Cascade rig has fewer than 2 managed layers.");
-        if (propertyIds.length === 0) throw new Error("Choose at least one property to animate.");
-        validateUpdateControlIdentity(controller, members, instanceId);
-
-        var oldPropertyIds = currentRigPropertyIds(members, instanceId);
-        var snapshots = [];
-        var originalComments = [];
-        var addedLinks = [];
-        var addedControls = [];
-        var controllerComment = String(controller.comment || "");
-        var controllerEffectsBefore = controllerEffectSnapshot(controller);
-        var i;
-        var p;
-        for (i = 0; i < members.length; i++) {
-            if (members[i].threeDLayer) throw new Error("3D is unsupported.");
-            if (members[i].locked) throw new Error(members[i].name + " is locked.");
-            originalComments.push({ layer: members[i], comment: String(members[i].comment || "") });
-            for (p = 0; p < PROPERTY_DEFS.length; p++) snapshots.push(propertySnapshot(members[i], PROPERTY_DEFS[p].id));
-            for (p = 0; p < propertyIds.length; p++) validatePropertyTarget(members[i], propertyIds[p], instanceId);
-        }
-        var preservedSteps = null;
-        var controllerData = parseRigLine(controller.comment);
-        if (orderId === "random" && controllerData && controllerData.order === "random") {
-            preservedSteps = {};
+        validateNewLayers(extras);
+        var layers = members.concat(extras);
+        if (layers.length < 2) throw refusal("Rig is incomplete.", "This Cascade has fewer than 2 layers.");
+        var controllerData = parseRigLine(rig.controller.comment) || {};
+        var preserved = null;
+        if (orderId === "random" && controllerData.order === "random") {
+            preserved = {};
             for (i = 0; i < members.length; i++) {
-                var memberData = parseRigLine(members[i].comment);
-                if (memberData) preservedSteps[String(members[i].index)] = Number(memberData.step);
+                var data = parseRigLine(members[i].comment);
+                if (data && data.step !== undefined) preserved[String(members[i].index)] = Number(data.step);
             }
         }
-        var plan = orderPlan(comp, members, orderId, preservedSteps);
-
-        withUndoGroup("Update Cascade", function () {
-            var controllerWasLocked = controller.locked;
-            try {
-                if (controllerWasLocked) controller.locked = false;
-                ensureControllerEffects(controller, propertyIds, comp.time, addedControls);
-                for (i = 0; i < plan.layers.length; i++) {
-                    var layer = plan.layers[i];
-                    var data = parseRigLine(layer.comment) || { id: instanceId, role: "target" };
-                    var linkName = ensureTargetLink(layer, controller, data, addedLinks);
-                    for (p = 0; p < PROPERTY_DEFS.length; p++) {
-                        var propertyId = PROPERTY_DEFS[p].id;
-                        var descriptor = targetDescriptor(layer, propertyId);
-                        if (!descriptor) continue;
-                        if (arrayIndexOf(propertyIds, propertyId) !== -1) {
-                            var definition = propertyDef(propertyId);
-                            setAndValidateExpression(descriptor.property, buildExpression({
-                                instanceId: instanceId,
-                                kind: propertyId,
-                                outputKind: descriptor.outputKind,
-                                linkName: linkName,
-                                amountName: definition.effectName,
-                                step: plan.steps[i],
-                                maxStep: plan.maxStep,
-                                loop: loop
-                            }));
-                        } else if (expressionOwnedBy(descriptor.property.expression, instanceId, propertyId)) {
-                            descriptor.property.expression = "";
-                        }
-                    }
-                    writeRigData(layer, {
-                        id: instanceId,
-                        role: "target",
-                        step: plan.steps[i],
-                        maxStep: plan.maxStep,
-                        linkName: linkName,
-                        props: propertyIds
-                    });
-                }
-                writeRigData(controller, {
-                    id: instanceId,
-                    role: "controller",
-                    loop: loop,
-                    order: orderId,
-                    props: propertyIds
-                });
-                orderControllerEffects(controller, propertyIds);
-                for (p = 0; p < oldPropertyIds.length; p++) {
-                    if (arrayIndexOf(propertyIds, oldPropertyIds[p]) === -1) {
-                        var oldDefinition = propertyDef(oldPropertyIds[p]);
-                        removeEffect(findEffect(controller, oldDefinition.effectName, oldDefinition.effectMatchName));
-                    }
-                }
-                selectController(controller);
-            } catch (error) {
-                for (var s = snapshots.length - 1; s >= 0; s--) restorePropertySnapshot(snapshots[s]);
-                for (var c = 0; c < originalComments.length; c++) {
-                    try { originalComments[c].layer.comment = originalComments[c].comment; } catch (commentError) {}
-                }
-                try { controller.comment = controllerComment; } catch (controllerCommentError) {}
-                for (var a = 0; a < addedLinks.length; a++) {
-                    removeEffect(findEffect(addedLinks[a].layer, addedLinks[a].name, "ADBE Layer Control"));
-                }
-                for (a = 0; a < addedControls.length; a++) removeEffect(findEffect(controller, addedControls[a], null));
-                restoreControllerEffectOrder(controllerEffectsBefore);
-                throw error;
-            } finally {
-                try { controller.locked = controllerWasLocked; } catch (lockError) {}
-            }
-        });
-        return { controller: controller, count: members.length };
+        var plan = planRig(comp, rig.leader, layers, orderId, loopId, preserved, instanceId, null);
+        var applied = applyPlan(comp, plan, instanceId, rig.controller, "Update Cascade");
+        return {
+            controller: applied.controller,
+            leader: plan.leader,
+            count: layers.length,
+            wired: plan.sources.length,
+            skipped: applied.skipped,
+            startAtLayout: plan.startAtLayout
+        };
     }
 
     // ========== REMOVE ==========
 
-    function linkNameFromOwnedExpression(layer, instanceId) {
-        for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-            var descriptor = targetDescriptor(layer, PROPERTY_DEFS[p].id);
-            if (!descriptor || !expressionOwnedBy(
-                    descriptor.property.expression,
-                    instanceId,
-                    PROPERTY_DEFS[p].id)) continue;
-            var expression = String(descriptor.property.expression || "");
-            var token = "effect(\"";
-            var start = expression.indexOf(token);
-            if (start === -1) continue;
-            start += token.length;
-            var end = expression.indexOf("\")", start);
-            if (end > start) return expression.substring(start, end);
-        }
-        return "";
-    }
-
-    function removeOwnedLink(layer, data, fallbackName, controller) {
-        var name = data && data.link ? data.link : fallbackName;
+    function removeOwnedLink(layer, name, controller) {
         if (!name) return 0;
-        var matchCount = effectMatchCount(
-            layer,
-            name,
-            "ADBE Layer Control"
-        );
+        var matchCount = effectMatchCount(layer, name, null);
         if (matchCount === 0) return 0;
         if (matchCount !== 1 || !controller) return 1;
         var effect = findUniqueEffect(layer, name, "ADBE Layer Control");
-        if (!effect) return 1;
-        var property = effect.property(1);
-        if (property.numKeys > 0 || String(property.expression || "") !== "") {
-            return 1;
-        }
-        var linkedValue = property.value;
-        var linkedIndex = linkedValue && linkedValue.index ?
-            linkedValue.index : Number(linkedValue);
-        if (linkedIndex !== controller.index) return 1;
+        if (!effect || !linkTargetsController(effect, controller)) return 1;
         try {
             effect.remove();
             return 0;
@@ -1347,21 +1644,22 @@
     }
 
     function clearOwnedExpressions(layer, instanceId) {
-        var removed = 0;
-        for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-            var descriptor = targetDescriptor(layer, PROPERTY_DEFS[p].id);
-            if (descriptor && expressionOwnedBy(descriptor.property.expression, instanceId, PROPERTY_DEFS[p].id)) {
-                descriptor.property.expression = "";
-                removed++;
-            }
-        }
-        return removed;
+        var paths = [];
+        var linkName = "";
+        walkOwnedExpressions(layer, instanceId, function (property, path, expression) {
+            paths.push(path);
+            if (!linkName) linkName = linkNameFromExpression(expression);
+        });
+        for (var i = 0; i < paths.length; i++) propertyAtPath(layer, paths[i]).expression = "";
+        return { count: paths.length, linkName: linkName };
     }
 
+    // Remove clears only this instance's expressions, links, and metadata,
+    // and keeps Controls when the user has added content to it.
     function removeRig(comp, instanceId) {
         var controllers = findControllers(comp, instanceId);
         var controller = controllers.length === 1 ? controllers[0] : null;
-        var members = findRigMembers(comp, instanceId);
+        var members = findRigMembers(comp, instanceId, true);
         var removed = 0;
         var linksKept = 0;
         for (var i = 0; i < members.length; i++) {
@@ -1369,46 +1667,35 @@
             try {
                 if (wasLocked) members[i].locked = false;
                 var data = parseRigLine(members[i].comment);
-                var fallbackLinkName = linkNameFromOwnedExpression(members[i], instanceId);
-                removed += clearOwnedExpressions(members[i], instanceId);
-                linksKept += removeOwnedLink(
-                    members[i],
-                    data,
-                    fallbackLinkName,
-                    controller
-                );
-                clearRigData(members[i]);
+                var cleared = clearOwnedExpressions(members[i], instanceId);
+                removed += cleared.count;
+                linksKept += removeOwnedLink(members[i], data && data.id === instanceId && data.link ?
+                    data.link : cleared.linkName, controller);
+                if (data && data.id === instanceId) members[i].comment = stripRigLine(members[i].comment);
             } finally {
                 try { if (wasLocked) members[i].locked = true; } catch (lockError) {}
             }
         }
         var controlsKept = 0;
-        for (var controllerIndex = 0;
-                controllerIndex < controllers.length;
-                controllerIndex++) {
-            var currentController = controllers[controllerIndex];
-            var controllerLocked = currentController.locked;
-            var keptThisController = false;
+        for (var c = 0; c < controllers.length; c++) {
+            var current = controllers[c];
+            var controllerLocked = current.locked;
+            var kept = false;
             try {
-                if (controllerLocked) currentController.locked = false;
-                if (controllers.length > 1 ||
-                        controllerHasUserContent(currentController)) {
-                    clearRigData(currentController);
-                    controlsKept++;
-                    keptThisController = true;
+                if (controllerLocked) current.locked = false;
+                if (controllers.length > 1 || controllerHasUserContent(current)) {
+                    current.comment = stripRigLine(current.comment);
+                    kept = true;
                 } else {
-                    currentController.remove();
+                    current.remove();
                 }
             } catch (controllerError) {
-                try {
-                    clearRigData(currentController);
-                    controlsKept++;
-                    keptThisController = true;
-                } catch (detachError) {}
+                try { current.comment = stripRigLine(current.comment); } catch (detachError) {}
+                kept = true;
             } finally {
-                if (keptThisController) {
-                    try { currentController.locked = controllerLocked; }
-                    catch (lockError) {}
+                if (kept) {
+                    controlsKept++;
+                    try { current.locked = controllerLocked; } catch (lockError) {}
                 }
             }
         }
@@ -1422,13 +1709,14 @@
         };
     }
 
-    // ========== SMART BAKE ==========
+    // ========== BAKE ==========
 
     function valueDistance(first, second) {
         if (first instanceof Array) {
-            if (!(second instanceof Array) || first.length !== second.length) return 1000000000;
+            if (!(second instanceof Array)) return 1000000000;
             var sum = 0;
-            for (var i = 0; i < first.length; i++) {
+            var count = Math.min(first.length, second.length);
+            for (var i = 0; i < count; i++) {
                 var difference = first[i] - second[i];
                 sum += difference * difference;
             }
@@ -1486,12 +1774,13 @@
         return indexes;
     }
 
-    function propertyHasKeyInRange(property, start, end) {
-        for (var i = 1; i <= property.numKeys; i++) {
-            var time = property.keyTime(i);
-            if (time >= start - 0.0001 && time <= end + 0.0001) return true;
+    // Hold properties change in steps, so keep one key per change.
+    function changeSampleIndexes(values) {
+        var indexes = [0];
+        for (var i = 1; i < values.length; i++) {
+            if (valueDistance(values[i], values[i - 1]) > 0.000001) indexes.push(i);
         }
-        return false;
+        return indexes;
     }
 
     function workAreaTimes(comp) {
@@ -1502,30 +1791,17 @@
         if (!(frame > 0)) frame = 1 / 30;
         var count = Math.max(1, Math.floor((end - start) / frame + 0.0001));
         if (count + 1 > MAX_BAKE_SAMPLES) {
-            throw new Error("The work area is too long to keep safely. Shorten it and try again.");
+            throw refusal("Work area is too long.", "The work area is too long to bake safely. Shorten it and try again.");
         }
         for (var i = 0; i <= count; i++) times.push(start + i * frame);
         if (times[times.length - 1] < end - 0.0001) times.push(end);
         return times;
     }
 
-    function bakeCandidate(property, kind, times) {
-        if (propertyHasKeyInRange(property, times[0], times[times.length - 1])) {
-            throw new Error(propertyDef(kind).label + " has original keys inside the work area.");
-        }
-        var values = [];
-        for (var i = 0; i < times.length; i++) values.push(copyValue(property.valueAtTime(times[i], false)));
-        return {
-            property: property,
-            kind: kind,
-            times: times,
-            values: values,
-            tolerance: propertyDef(kind).tolerance,
-            expression: String(property.expression || ""),
-            expressionEnabled: property.expressionEnabled,
-            originalValue: copyValue(property.valueAtTime(times[0], true)),
-            originalKeyCount: property.numKeys
-        };
+    function keyIndexAtTime(property, time) {
+        if (property.numKeys < 1) return 0;
+        var index = property.nearestKeyIndex(time);
+        return Math.abs(property.keyTime(index) - time) <= 0.0001 ? index : 0;
     }
 
     function removeKeysInRange(property, start, end) {
@@ -1535,22 +1811,102 @@
         }
     }
 
-    function keyIndexAtTime(property, time) {
-        if (property.numKeys < 1) return 0;
-        var index = property.nearestKeyIndex(time);
-        return Math.abs(property.keyTime(index) - time) <= 0.0001 ? index : 0;
+    function snapshotKeys(property, start, end) {
+        var keys = [];
+        for (var i = 1; i <= property.numKeys; i++) {
+            var time = property.keyTime(i);
+            if (time < start - 0.0001 || time > end + 0.0001) continue;
+            var key = { time: time, value: copyValue(property.keyValue(i)) };
+            try {
+                key.inType = property.keyInInterpolationType(i);
+                key.outType = property.keyOutInterpolationType(i);
+                key.inEase = property.keyInTemporalEase(i);
+                key.outEase = property.keyOutTemporalEase(i);
+                key.temporalContinuous = property.keyTemporalContinuous(i);
+                key.temporalAutoBezier = property.keyTemporalAutoBezier(i);
+            } catch (temporalError) {}
+            if (property.isSpatial) {
+                try {
+                    key.inTangent = property.keyInSpatialTangent(i);
+                    key.outTangent = property.keyOutSpatialTangent(i);
+                    key.spatialContinuous = property.keySpatialContinuous(i);
+                    key.spatialAutoBezier = property.keySpatialAutoBezier(i);
+                    key.roving = property.keyRoving(i);
+                } catch (spatialError) {}
+            }
+            keys.push(key);
+        }
+        return keys;
     }
 
-    function configureLinearKeys(property, times, values) {
+    function restoreKeys(property, keys) {
+        for (var i = 0; i < keys.length; i++) {
+            var key = keys[i];
+            property.setValueAtTime(key.time, key.value);
+            var index = keyIndexAtTime(property, key.time);
+            if (!index) continue;
+            try { if (key.inType !== undefined) property.setInterpolationTypeAtKey(index, key.inType, key.outType); } catch (typeError) {}
+            try { if (key.inEase) property.setTemporalEaseAtKey(index, key.inEase, key.outEase); } catch (easeError) {}
+            try { if (key.temporalContinuous !== undefined) property.setTemporalContinuousAtKey(index, key.temporalContinuous); } catch (continuousError) {}
+            try { if (key.temporalAutoBezier !== undefined) property.setTemporalAutoBezierAtKey(index, key.temporalAutoBezier); } catch (autoError) {}
+            if (key.inTangent) {
+                try { property.setSpatialContinuousAtKey(index, key.spatialContinuous); } catch (spatialContinuousError) {}
+                try { property.setSpatialAutoBezierAtKey(index, key.spatialAutoBezier); } catch (spatialAutoError) {}
+                try { property.setSpatialTangentsAtKey(index, key.inTangent, key.outTangent); } catch (tangentError) {}
+                try { property.setRovingAtKey(index, key.roving); } catch (rovingError) {}
+            }
+        }
+    }
+
+    function bakeTolerance(property) {
+        try {
+            if (property.propertyValueType === PropertyValueType.COLOR) return 0.001;
+        } catch (error) {}
+        return 0.01;
+    }
+
+    function bakeCandidate(layer, property, path, expression, times) {
+        var start = times[0];
+        var end = times[times.length - 1];
+        var values = [];
+        for (var i = 0; i < times.length; i++) values.push(copyValue(property.valueAtTime(times[i], false)));
+        return {
+            layer: layer,
+            path: path,
+            property: property,
+            times: times,
+            values: values,
+            hold: expressionIsHold(expression) || isDropdown(property),
+            tolerance: bakeTolerance(property),
+            expression: expression,
+            expressionEnabled: property.expressionEnabled,
+            originalValue: copyValue(property.valueAtTime(start, true)),
+            keys: snapshotKeys(property, start, end)
+        };
+    }
+
+    // Samples every owned property before anything changes, because
+    // followers read the leader.
+    function bakePlansForRig(comp, instanceId, times) {
+        var rig = validateRig(comp, instanceId, true);
+        var plans = [];
+        for (var i = 0; i < rig.members.length; i++) {
+            var layer = rig.members[i];
+            walkOwnedExpressions(layer, instanceId, function (property, path, expression) {
+                plans.push(bakeCandidate(layer, property, path, expression, times));
+            });
+        }
+        if (plans.length === 0) throw refusal("Rig is incomplete.", "No live Cascade properties were found.");
+        return plans;
+    }
+
+    function configureBakedKeys(property, times, values, hold) {
         for (var i = 0; i < times.length; i++) {
             var index = keyIndexAtTime(property, times[i]);
             if (!index) continue;
-            property.setInterpolationTypeAtKey(
-                index,
-                KeyframeInterpolationType.LINEAR,
-                KeyframeInterpolationType.LINEAR
-            );
-            if (property.isSpatial && values[i] instanceof Array) {
+            var type = hold ? KeyframeInterpolationType.HOLD : KeyframeInterpolationType.LINEAR;
+            property.setInterpolationTypeAtKey(index, type, type);
+            if (!hold && property.isSpatial && values[i] instanceof Array) {
                 var incoming = [];
                 var outgoing = [];
                 for (var d = 0; d < values[i].length; d++) {
@@ -1566,28 +1922,33 @@
         }
     }
 
-    function selectedSamples(plan, indexes) {
-        var times = [];
-        var values = [];
-        for (var i = 0; i < indexes.length; i++) {
-            times.push(plan.times[indexes[i]]);
-            values.push(plan.values[indexes[i]]);
-        }
-        return { times: times, values: values };
-    }
-
-    function writeBakeCandidate(plan, indexes) {
+    function writeBakeCandidate(plan, dense) {
         var property = plan.property;
+        var times = plan.times;
         property.expression = "";
-        if (indexes.length === 1 && plan.originalKeyCount === 0) {
-            property.setValue(plan.values[indexes[0]]);
+        removeKeysInRange(property, times[0], times[times.length - 1]);
+        var indexes;
+        if (dense) {
+            indexes = [];
+            for (var d = 0; d < times.length; d++) indexes.push(d);
+        } else {
+            indexes = plan.hold ? changeSampleIndexes(plan.values) :
+                reducedSampleIndexes(times, plan.values, plan.tolerance);
+        }
+        if (indexes.length === 1 && property.numKeys === 0) {
+            property.setValue(plan.values[0]);
             return 0;
         }
-        if (indexes.length === 1) indexes = [0, plan.times.length - 1];
-        var samples = selectedSamples(plan, indexes);
-        property.setValuesAtTimes(samples.times, samples.values);
-        configureLinearKeys(property, samples.times, samples.values);
-        return samples.times.length;
+        if (indexes.length === 1 && !plan.hold) indexes = [0, times.length - 1];
+        var sampleTimes = [];
+        var sampleValues = [];
+        for (var i = 0; i < indexes.length; i++) {
+            sampleTimes.push(times[indexes[i]]);
+            sampleValues.push(plan.values[indexes[i]]);
+        }
+        property.setValuesAtTimes(sampleTimes, sampleValues);
+        configureBakedKeys(property, sampleTimes, sampleValues, plan.hold);
+        return sampleTimes.length;
     }
 
     function bakedValuesMatch(plan) {
@@ -1599,31 +1960,14 @@
     }
 
     function restoreBakeCandidate(plan) {
-        removeKeysInRange(plan.property, plan.times[0], plan.times[plan.times.length - 1]);
-        if (plan.originalKeyCount === 0) {
-            try { plan.property.setValue(plan.originalValue); } catch (valueError) {}
+        var property = plan.property;
+        removeKeysInRange(property, plan.times[0], plan.times[plan.times.length - 1]);
+        restoreKeys(property, plan.keys);
+        if (property.numKeys === 0) {
+            try { property.setValue(plan.originalValue); } catch (valueError) {}
         }
-        plan.property.expression = plan.expression;
-        plan.property.expressionEnabled = plan.expressionEnabled;
-    }
-
-    function bakePlansForRig(comp, instanceId, times) {
-        validateBakeRig(comp, instanceId);
-        var members = findRigMembers(comp, instanceId);
-        var plans = [];
-        for (var i = 0; i < members.length; i++) {
-            for (var p = 0; p < PROPERTY_DEFS.length; p++) {
-                var descriptor = targetDescriptor(members[i], PROPERTY_DEFS[p].id);
-                if (descriptor && expressionOwnedBy(
-                        descriptor.property.expression,
-                        instanceId,
-                        PROPERTY_DEFS[p].id)) {
-                    plans.push(bakeCandidate(descriptor.property, PROPERTY_DEFS[p].id, times));
-                }
-            }
-        }
-        if (plans.length === 0) throw new Error("No live Cascade properties were found.");
-        return plans;
+        property.expression = plan.expression;
+        property.expressionEnabled = plan.expressionEnabled;
     }
 
     function bakePlans(plans) {
@@ -1631,22 +1975,21 @@
         var keys = 0;
         try {
             for (var i = 0; i < plans.length; i++) {
-                var plan = plans[i];
-                var indexes = reducedSampleIndexes(plan.times, plan.values, plan.tolerance);
-                applied.push(plan);
-                var written = writeBakeCandidate(plan, indexes);
-                keys += written;
-                if (!bakedValuesMatch(plan)) {
-                    removeKeysInRange(plan.property, plan.times[0], plan.times[plan.times.length - 1]);
-                    if (plan.originalKeyCount === 0) plan.property.setValue(plan.originalValue);
-                    var dense = [];
-                    for (var d = 0; d < plan.times.length; d++) dense.push(d);
-                    keys += writeBakeCandidate(plan, dense) - written;
-                    if (!bakedValuesMatch(plan)) throw new Error("After Effects could not reproduce the motion safely.");
+                applied.push(plans[i]);
+                var written = writeBakeCandidate(plans[i], false);
+                if (!bakedValuesMatch(plans[i])) {
+                    written = writeBakeCandidate(plans[i], true);
+                    if (!bakedValuesMatch(plans[i])) {
+                        throw new Error(plans[i].layer.name + SEPARATOR + plans[i].property.name +
+                            ": After Effects could not reproduce the motion safely.");
+                    }
                 }
+                keys += written;
             }
         } catch (error) {
-            for (var r = applied.length - 1; r >= 0; r--) restoreBakeCandidate(applied[r]);
+            for (var r = applied.length - 1; r >= 0; r--) {
+                try { restoreBakeCandidate(applied[r]); } catch (restoreError) {}
+            }
             throw error;
         }
         return keys;
@@ -1667,88 +2010,50 @@
         }
     }
 
-    if (typeof $ !== "undefined" && $.global && $.global.__CASCADE_TEST_MODE__) {
-        $.global.__CASCADE_TEST_API__ = {
-            createRig: createRig,
-            createController: createController,
-            updateRig: updateRig,
-            removeRig: removeRig,
-            findController: findController,
-            findRigMembers: findRigMembers,
-            layerRigId: layerRigId,
-            parseRigLine: parseRigLine,
-            currentRigPropertyIds: currentRigPropertyIds,
-            targetDescriptor: targetDescriptor,
-            findEffect: findEffect,
-            selectionContext: selectionContext,
-            workAreaTimes: workAreaTimes,
-            bakePlansForRig: bakePlansForRig,
-            bakePlans: bakePlans,
-            withLayersUnlocked: withLayersUnlocked,
-            reducedSampleIndexes: reducedSampleIndexes,
-            buildExpression: buildExpression,
-            controllerHasUserContent: controllerHasUserContent,
-            layerVisualCenter: layerVisualCenter,
-            sortPointEntries: sortPointEntries,
-            stepIndexes: stepIndexes,
-            expressionOwnedBy: expressionOwnedBy,
-            expressionIsOurs: expressionIsOurs
-        };
-        return;
+    function bakeRig(comp, instanceId) {
+        var times = workAreaTimes(comp);
+        var plans = bakePlansForRig(comp, instanceId, times);
+        var members = findRigMembers(comp, instanceId, true);
+        var result = { layers: members.length, keys: 0, cleanup: null };
+        withUndoGroup("Bake Cascade", function () {
+            withLayersUnlocked(members, function () {
+                result.keys = bakePlans(plans);
+                result.cleanup = removeRig(comp, instanceId);
+            });
+        });
+        return result;
     }
 
-    // ========== COMPACT SCRIPTUI ==========
+    // ========== SCRIPTUI ==========
 
-    try {
-        var win = thisObj instanceof Panel ?
-            thisObj : new Window("palette", PANEL_NAME, undefined, { resizeable: true });
+    function buildPanel(win) {
         win.orientation = "column";
         win.alignChildren = ["fill", "top"];
         win.margins = 8;
         win.spacing = 6;
 
-        var propertyGroup = win.add("group");
-        propertyGroup.orientation = "column";
-        propertyGroup.alignChildren = ["left", "top"];
-        propertyGroup.spacing = 3;
-        var propertyRows = [propertyGroup.add("group"), propertyGroup.add("group")];
-        for (var propertyRowIndex = 0; propertyRowIndex < propertyRows.length; propertyRowIndex++) {
-            propertyRows[propertyRowIndex].orientation = "row";
-            propertyRows[propertyRowIndex].alignChildren = ["left", "center"];
-            propertyRows[propertyRowIndex].spacing = 10;
+        function addChoiceRow(label, defs, selectedIndex, tip) {
+            var row = win.add("group");
+            row.orientation = "row";
+            row.alignment = ["fill", "top"];
+            row.alignChildren = ["left", "center"];
+            row.spacing = 8;
+            var text = row.add("statictext", undefined, label);
+            text.preferredSize.width = 34;
+            var labels = [];
+            for (var i = 0; i < defs.length; i++) labels.push(defs[i].label);
+            var dropdown = row.add("dropdownlist", undefined, labels);
+            dropdown.alignment = ["fill", "center"];
+            dropdown.minimumSize.width = 90;
+            dropdown.selection = selectedIndex;
+            dropdown.helpTip = tip;
+            return dropdown;
         }
-        var propertyChecks = [];
-        for (var propertyIndex = 0; propertyIndex < PROPERTY_DEFS.length; propertyIndex++) {
-            var propertyCheck = propertyRows[Math.floor(propertyIndex / 2)].add(
-                "checkbox",
-                undefined,
-                PROPERTY_DEFS[propertyIndex].label
-            );
-            propertyCheck.value = propertyIndex === 0;
-            propertyChecks.push(propertyCheck);
-        }
-        propertyChecks[0].helpTip = "Moves layers vertically in pixels.";
 
-        var orderRow = win.add("group");
-        orderRow.orientation = "row";
-        orderRow.alignment = ["fill", "top"];
-        orderRow.alignChildren = ["left", "center"];
-        orderRow.spacing = 8;
-        var orderLabel = orderRow.add("statictext", undefined, "Order");
-        var orderLabels = [];
-        for (var orderLabelIndex = 0; orderLabelIndex < ORDER_DEFS.length; orderLabelIndex++) {
-            orderLabels.push(ORDER_DEFS[orderLabelIndex].label);
-        }
-        var orderDropdown = orderRow.add("dropdownlist", undefined, orderLabels);
-        orderDropdown.alignment = ["left", "center"];
-        orderDropdown.preferredSize.width = 150;
-        orderDropdown.minimumSize.width = 150;
-        orderDropdown.maximumSize.width = 150;
-        orderDropdown.selection = 0;
-        orderDropdown.helpTip = "How animation moves through the selected layers.";
-
-        var loopCheck = win.add("checkbox", undefined, "Loop");
-        loopCheck.value = true;
+        var orderDropdown = addChoiceRow("From", ORDER_DEFS, defIndex(ORDER_DEFS, "center"),
+            "Where the motion starts. Leader spreads outward from the leader layer.");
+        var loopDropdown = addChoiceRow("Loop", LOOP_DEFS, defIndex(LOOP_DEFS, "off"),
+            "Off plays once. Wave repeats each layer. Seq repeats the whole sequence.");
 
         var actionButton = win.add("button", undefined, "Create");
         actionButton.alignment = ["fill", "top"];
@@ -1763,209 +2068,203 @@
         bakeButton.alignment = ["fill", "center"];
         removeButton.alignment = ["fill", "center"];
 
-        var statusText = win.add("statictext", undefined, "Select 2+ layers.");
-        statusText.alignment = ["fill", "top"];
-        statusText.preferredSize.height = 18;
+        var divider = win.add("panel");
+        divider.alignment = ["fill", "top"];
+        divider.preferredSize.height = 2;
+
+        var statusGroup = win.add("group");
+        statusGroup.orientation = "column";
+        statusGroup.alignment = ["fill", "top"];
+        statusGroup.alignChildren = ["fill", "top"];
+        statusGroup.spacing = 2;
+        var statusLeader = statusGroup.add("statictext", undefined, "Select 2+ layers.");
+        var statusCounts = statusGroup.add("statictext", undefined, "");
+        statusLeader.preferredSize.height = 16;
+        statusCounts.preferredSize.height = 16;
 
         var lastContextSignature = "";
+        var labelAtMousedown = null;
 
-        function setStatus(shortText, detailText) {
-            statusText.text = shortText;
-            statusText.helpTip = detailText || shortText;
+        function setStatus(first, second, detail) {
+            statusLeader.text = first;
+            statusCounts.text = second || "";
+            var tip = detail || (second ? first + "\n" + second : first);
+            statusLeader.helpTip = tip;
+            statusCounts.helpTip = tip;
+        }
+
+        function currentComp() {
+            var item = app.project ? app.project.activeItem : null;
+            return item && item instanceof CompItem ? item : null;
+        }
+
+        function selectedId(dropdown, defs) {
+            return defs[dropdown.selection ? dropdown.selection.index : 0].id;
+        }
+
+        function actionLabel(context) {
+            return context.mode === "rig" ? "Update" : "Create";
+        }
+
+        function skippedText(skipped) {
+            return skipped.length > 0 ? " " + skipped.length + " skipped." : "";
+        }
+
+        function leaderLine(layer) {
+            return "Leader: " + layer.name;
         }
 
         function applyRigStateToUI(comp, instanceId) {
             var controller = findController(comp, instanceId);
-            var members = findRigMembers(comp, instanceId);
             var data = controller ? parseRigLine(controller.comment) : null;
-            if (data) {
-                loopCheck.value = data.loop !== "0";
-                orderDropdown.selection = orderIndex(data.order);
-            }
-            var ids = currentRigPropertyIds(members, instanceId);
-            for (var p = 0; p < propertyChecks.length; p++) {
-                propertyChecks[p].value = arrayIndexOf(ids, PROPERTY_DEFS[p].id) !== -1;
+            if (!data) return;
+            if (defIndex(ORDER_DEFS, data.order) !== -1) orderDropdown.selection = defIndex(ORDER_DEFS, data.order);
+            if (defIndex(LOOP_DEFS, data.loop) !== -1) loopDropdown.selection = defIndex(LOOP_DEFS, data.loop);
+        }
+
+        function refreshStatus(comp, context) {
+            if (context.mode === "none") {
+                setStatus("Open a comp.", "", "Open a composition and select 2 or more layers.");
+            } else if (context.mode === "old") {
+                setStatus("Old Cascade found.", "", "Older Cascade rigs are left unchanged. Use the earlier script to edit them.");
+            } else if (context.mode === "mixed") {
+                setStatus("Select one Cascade.", "", "Select unrigged layers or one Cascade rig, not a mixture.");
+            } else if (context.mode === "rig") {
+                try {
+                    var rig = validateRig(comp, context.instanceId, true);
+                    var data = parseRigLine(rig.controller.comment) || {};
+                    var counts = propertyCountText(Number(data.wired) || 0) +
+                        " \u00B7 " + countText(rig.members.length, "layer");
+                    if (context.extras.length > 0) counts += " \u00B7 " + context.extras.length + " to add";
+                    setStatus(leaderLine(rig.leader), counts + ".");
+                } catch (rigError) {
+                    setStatus(rigError.cascadeShort || "Rig is incomplete.", "",
+                        errorText(rigError) + "\nUpdate may repair it; Remove is always safe.");
+                }
+            } else if (context.count < 2) {
+                setStatus("Select 2+ layers.", "", "Select the animated leader and the layers that follow it.");
+            } else {
+                try {
+                    validateNewLayers(context.layers);
+                    var chosen = chooseLeader(context.layers);
+                    setStatus(leaderLine(chosen.layer),
+                        propertyCountText(chosen.scan.sources.length) +
+                        " \u00B7 " + countText(context.count, "layer") + " ready.");
+                } catch (newError) {
+                    setStatus(newError.cascadeShort || "Cascade was not changed.", "", errorText(newError));
+                }
             }
         }
 
         // Refresh never disables a button: a click on a disabled ScriptUI
         // button fires no mousedown, so a stale refresh would swallow the
         // user's first click. Every handler revalidates and reports refusals.
-        // The mousedown refresh can relabel Create/Update under the cursor, so
-        // the action handler refuses a click whose label no longer matches.
-        var labelAtMousedown = null;
-        function actionLabel(context) {
-            return context.mode === "rig" ? "Update" : "Create";
-        }
-
         function refreshUI(force, preserveChoices) {
-            var comp = app.project ? app.project.activeItem : null;
+            var comp = currentComp();
             var context = selectionContext(comp);
             var signature = contextSignature(comp, context);
             if (!force && signature === lastContextSignature) return;
             lastContextSignature = signature;
-            if (context.mode === "rig" && !preserveChoices) {
-                applyRigStateToUI(comp, context.instanceId);
-            }
-            if (context.mode === "none") {
-                actionButton.text = "Create";
-                finishRow.visible = false;
-                setStatus("Open a comp.", "Open a composition and select 2 or more layers.");
-            } else if (context.mode === "mixed") {
-                actionButton.text = "Create";
-                finishRow.visible = false;
-                setStatus("Select one Cascade.", "Select unrigged layers or one Cascade rig, not a mixture.");
-            } else if (context.mode === "rig") {
-                actionButton.text = "Update";
-                finishRow.visible = true;
-                var memberCount = findRigMembers(comp, context.instanceId).length;
-                var controller = findController(comp, context.instanceId);
-                var has3DMember = false;
-                var members = findRigMembers(comp, context.instanceId);
-                for (var memberIndex = 0; memberIndex < members.length; memberIndex++) {
-                    if (members[memberIndex].threeDLayer) has3DMember = true;
-                }
-                if (has3DMember) {
-                    setStatus("3D is unsupported.", "Remove the live rig or return every member to 2D.");
-                } else if (!controller || memberCount < 2) {
-                    setStatus("Rig is incomplete.", "Only Remove is available for this incomplete rig.");
-                } else {
-                    var bakeSafe = true;
-                    try { validateBakeRig(comp, context.instanceId); }
-                    catch (bakeValidationError) { bakeSafe = false; }
-                    if (bakeSafe) setStatus(layerCountText(memberCount) + ".");
-                    else setStatus("Rig is incomplete.", "Update may repair it; Remove remains safe.");
-                }
-            } else {
-                actionButton.text = "Create";
-                finishRow.visible = false;
-                if (context.has3D) {
-                    setStatus("3D is unsupported.");
-                } else if (context.count >= 2 && selectedPropertyIds(propertyChecks).length === 0) {
-                    setStatus("Choose a property.");
-                } else if (context.count >= 2) {
-                    setStatus(layerCountText(context.count) + " ready.");
-                } else {
-                    setStatus("Select 2+ layers.", "Select 2 or more layers.");
-                }
-            }
+            if (context.mode === "rig" && !preserveChoices) applyRigStateToUI(comp, context.instanceId);
+            actionButton.text = actionLabel(context);
+            refreshStatus(comp, context);
             try { win.layout.layout(true); } catch (layoutError) {}
+        }
+
+        function reportError(error) {
+            if (error && error.cascadeShort) {
+                setStatus(error.cascadeShort, "", errorText(error));
+            } else {
+                setStatus("Cascade was not changed.", "", errorText(error));
+                alert(errorText(error));
+            }
+        }
+
+        function finish(first, second, detail) {
+            lastContextSignature = "";
+            refreshUI(true);
+            setStatus(first, second, detail);
         }
 
         actionButton.onClick = function () {
             try {
-                var comp = app.project ? app.project.activeItem : null;
-                if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
+                var comp = currentComp();
+                if (!comp) throw refusal("Open a comp.");
                 var context = selectionContext(comp);
                 var clickedLabel = labelAtMousedown;
                 labelAtMousedown = null;
                 if (clickedLabel && clickedLabel !== actionLabel(context)) {
                     lastContextSignature = "";
                     refreshUI(true);
-                    setStatus("Selection changed. Click " + actionLabel(context) +
-                        " to continue.");
+                    setStatus("Selection changed.", "Click " + actionLabel(context) + " to continue.");
                     return;
                 }
-                var propertyIds = selectedPropertyIds(propertyChecks);
-                var selectedOrderId = ORDER_DEFS[orderDropdown.selection ?
-                    orderDropdown.selection.index : 0].id;
+                var orderId = selectedId(orderDropdown, ORDER_DEFS);
+                var loopId = selectedId(loopDropdown, LOOP_DEFS);
                 var result;
-                var successShort;
+                var verb;
                 if (context.mode === "rig") {
-                    result = updateRig(comp, context.instanceId, propertyIds, loopCheck.value, selectedOrderId);
-                    successShort = layerCountText(result.count) + " updated.";
+                    result = updateRig(comp, context.instanceId, orderId, loopId, context.extras);
+                    verb = " updated.";
                 } else if (context.mode === "new") {
-                    result = createRig(comp, comp.selectedLayers, propertyIds, loopCheck.value, selectedOrderId);
-                    successShort = layerCountText(result.count) + " created.";
+                    result = createRig(comp, context.layers, orderId, loopId);
+                    verb = " created.";
+                } else if (context.mode === "old") {
+                    throw refusal("Old Cascade found.");
                 } else {
-                    throw new Error("Select 2 or more unrigged layers, or select one Cascade rig.");
+                    throw refusal("Select one Cascade.");
                 }
-                lastContextSignature = "";
-                refreshUI(true);
-                setStatus(successShort);
+                finish(leaderLine(result.leader), countText(result.count, "layer") + verb + skippedText(result.skipped),
+                    result.skipped.length > 0 ? "Skipped:\n" + result.skipped.join("\n") : "");
             } catch (error) {
-                var actionError = errorText(error);
-                if (actionError.indexOf("3D is unsupported") !== -1) setStatus("3D is unsupported.");
-                else if (actionError.indexOf("Choose at least one property") !== -1) setStatus("Choose a property.");
-                else if (actionError.indexOf("Select at least 2 layers") !== -1) setStatus("Select 2+ layers.");
-                else setStatus("Cascade was not changed.", actionError);
+                reportError(error);
             }
         };
 
         removeButton.onClick = function () {
             try {
-                var comp = app.project ? app.project.activeItem : null;
-                if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
+                var comp = currentComp();
+                if (!comp) throw refusal("Open a comp.");
                 var context = selectionContext(comp);
-                if (context.mode === "rig") {
-                    var result;
-                    withUndoGroup("Remove Cascade", function () {
-                        result = removeRig(comp, context.instanceId);
-                    });
-                    var successDetail = layerCountText(result.layers) + " removed.";
-                    if (result.controlsKept > 0) {
-                        successDetail += " Controls was detached to preserve user content.";
-                    }
-                    if (result.linksKept > 0) {
-                        successDetail += " Edited or unverified links remain.";
-                    }
-                } else {
-                    throw new Error("Select one Cascade rig.");
-                }
-                lastContextSignature = "";
-                refreshUI(true);
-                setStatus(layerCountText(result.layers) + " removed.", successDetail);
+                if (context.mode !== "rig") throw refusal(context.mode === "old" ? "Old Cascade found." : "Select one Cascade.");
+                var result;
+                withUndoGroup("Remove Cascade", function () {
+                    result = removeRig(comp, context.instanceId);
+                });
+                var detail = countText(result.layers, "layer") + " removed.";
+                if (result.controlsKept > 0) detail += " Controls was kept because it has your content.";
+                if (result.linksKept > 0) detail += " Edited links were left in place.";
+                finish(countText(result.layers, "layer") + " removed.", "", detail);
             } catch (error) {
-                setStatus("Cascade was not changed.", errorText(error));
+                reportError(error);
             }
         };
 
         bakeButton.onClick = function () {
             try {
-                var comp = app.project ? app.project.activeItem : null;
-                if (!comp || !(comp instanceof CompItem)) throw new Error("Open a composition first.");
+                var comp = currentComp();
+                if (!comp) throw refusal("Open a comp.");
                 var context = selectionContext(comp);
-                if (context.mode !== "rig") throw new Error("Select one Cascade rig.");
-                var times = workAreaTimes(comp);
-                var instanceId = context.instanceId;
-                var operationLayers = findRigMembers(comp, instanceId);
-                var layerCount = operationLayers.length;
-                var plans = bakePlansForRig(comp, instanceId, times);
+                if (context.mode !== "rig") throw refusal(context.mode === "old" ? "Old Cascade found." : "Select one Cascade.");
+                workAreaTimes(comp);
+                validateRig(comp, context.instanceId, true);
                 if (!confirm("Bake the work area and remove the live rig?")) {
                     setStatus("Bake cancelled.");
                     return;
                 }
-                var keyCount = 0;
-                var bakeCleanup = null;
-                withUndoGroup("Bake Cascade", function () {
-                    withLayersUnlocked(operationLayers, function () {
-                        keyCount = bakePlans(plans);
-                        bakeCleanup = removeRig(comp, instanceId);
-                    });
-                });
-                lastContextSignature = "";
-                refreshUI(true);
-                setStatus(
-                    layerCountText(layerCount) + " baked.",
-                    keyCount + " keyframes written." +
-                        (bakeCleanup && bakeCleanup.controlsKept > 0 ?
-                            " Controls was detached to preserve user content." : "") +
-                        (bakeCleanup && bakeCleanup.linksKept > 0 ?
-                            " Edited or unverified links remain." : "")
-                );
+                var result = bakeRig(comp, context.instanceId);
+                var detail = result.keys + " keyframes written.";
+                if (result.cleanup && result.cleanup.controlsKept > 0) detail += " Controls was kept because it has your content.";
+                finish(countText(result.layers, "layer") + " baked.", "", detail);
             } catch (error) {
-                setStatus("Cascade was not changed.", errorText(error));
+                reportError(error);
             }
         };
 
-        for (var propertyHandlerIndex = 0;
-                propertyHandlerIndex < propertyChecks.length;
-                propertyHandlerIndex++) {
-            propertyChecks[propertyHandlerIndex].onClick = function () {
-                lastContextSignature = "";
-                refreshUI(true, true);
-            };
-        }
+        orderDropdown.onChange = loopDropdown.onChange = function () {
+            lastContextSignature = "";
+            refreshUI(true, true);
+        };
 
         win.addEventListener("mousedown", function () {
             labelAtMousedown = actionButton.text;
@@ -1974,8 +2273,54 @@
         win.onResizing = win.onResize = function () { this.layout.resize(); };
         refreshUI(true);
 
+        return {
+            orderDropdown: orderDropdown,
+            loopDropdown: loopDropdown,
+            actionButton: actionButton,
+            bakeButton: bakeButton,
+            removeButton: removeButton,
+            statusLeader: statusLeader,
+            statusCounts: statusCounts,
+            refresh: function () { refreshUI(true); }
+        };
+    }
+
+    if (typeof $ !== "undefined" && $.global && $.global.__CASCADE_TEST_MODE__) {
+        $.global.__CASCADE_TEST_API__ = {
+            createRig: createRig,
+            updateRig: updateRig,
+            removeRig: removeRig,
+            bakeRig: bakeRig,
+            bakePlansForRig: bakePlansForRig,
+            bakePlans: bakePlans,
+            workAreaTimes: workAreaTimes,
+            validateRig: validateRig,
+            findController: findController,
+            findControllers: findControllers,
+            findRigMembers: findRigMembers,
+            findEffect: findEffect,
+            parseRigLine: parseRigLine,
+            layerRigId: layerRigId,
+            selectionContext: selectionContext,
+            scanLeader: scanLeader,
+            matchFollower: matchFollower,
+            expressionOwnedBy: expressionOwnedBy,
+            expressionKey: expressionKey,
+            walkOwnedExpressions: walkOwnedExpressions,
+            controllerHasUserContent: controllerHasUserContent,
+            layerVisualCenter: layerVisualCenter,
+            assignSteps: assignSteps,
+            buildPanel: buildPanel
+        };
+        return;
+    }
+
+    try {
+        var win = thisObj instanceof Panel ?
+            thisObj : new Window("palette", PANEL_NAME, undefined, { resizeable: true });
+        buildPanel(win);
         if (win instanceof Window) {
-            win.minimumSize = [190, 220];
+            win.minimumSize = [180, 200];
             win.layout.layout(true);
             win.layout.resize();
             win.center();

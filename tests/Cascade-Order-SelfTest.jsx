@@ -1,16 +1,20 @@
 //@target aftereffects
 
 /*
- * Focused Cascade v8 spatial-ordering self-test.
+ * Focused Cascade spatial-ordering self-test.
  *
- * Run from File > Scripts > Run Script File. Passing fixtures are removed.
+ * Run from File > Scripts > Run Script File, or unattended from WSL with the
+ * ae-extendscript-wsl runner (AE_SELFTEST). Passing fixtures are removed.
  * Failed fixtures remain inside one clearly named project folder.
  */
 
 (function cascadeOrderSelfTest() {
-    var TEST_NAME = "Cascade Order Self-Test v2";
+    var TEST_NAME = "Cascade Order Self-Test v3";
     var FIXTURE_PREFIX = "__Cascade_Order_SelfTest_";
-    var EXPECTED_TESTS = 9;
+    var EXPECTED_TESTS = 13;
+    var FPS = 25;
+    var DELAY = 4 / FPS;
+    var unattended = !!($.global.AE_SELFTEST && $.global.AE_SELFTEST.unattended);
     var sessionId = "cost_" + new Date().getTime();
     var testFolder = null;
     var currentFixture = null;
@@ -20,11 +24,12 @@
     var failed = 0;
     var testsRun = 0;
     var results = [];
+    var failures = [];
     var failedFixtures = [];
     var originalActiveItem = app.project ? app.project.activeItem : null;
 
     function errorText(error) {
-        var text = error ? error.toString() : "Unknown error";
+        var text = error ? (error.description || String(error)) : "Unknown error";
         if (error && error.line !== undefined) text += " (line " + error.line + ")";
         return text;
     }
@@ -37,15 +42,24 @@
         if (!condition) throw new Error(message || "Assertion failed.");
     }
 
-    function assertStep(layer, expected, message) {
+    function stepOf(layer) {
         var data = api.parseRigLine(layer.comment);
-        assertTrue(data && Math.abs(Number(data.step) - expected) < 0.001,
-            message + " (expected " + expected + ", got " + (data ? data.step : "none") + ")");
+        return data ? Number(data.step) : NaN;
+    }
+
+    function assertStep(layer, expected, message) {
+        var step = stepOf(layer);
+        assertTrue(Math.abs(step - expected) < 0.001,
+            message + " (" + layer.name + ": expected " + expected + ", got " + step + ")");
+    }
+
+    function assertSteps(layers, expected, message) {
+        for (var i = 0; i < layers.length; i++) assertStep(layers[i], expected[i], message);
     }
 
     function makeFixture(name) {
         currentFixtureName = FIXTURE_PREFIX + sessionId + "_" + name;
-        currentFixture = testFolder.items.addComp(currentFixtureName, 960, 540, 1, 8, 25);
+        currentFixture = testFolder.items.addComp(currentFixtureName, 960, 540, 1, 8, FPS);
         currentFixture.time = 0;
         return currentFixture;
     }
@@ -64,7 +78,9 @@
             }
         } catch (error) {
             failed++;
-            results.push("FAIL " + id + " - " + name + ": " + errorText(error));
+            var line = "FAIL " + id + " - " + name + ": " + errorText(error);
+            results.push(line);
+            failures.push(line);
             if (currentFixture) failedFixtures.push(currentFixtureName);
         }
     }
@@ -73,17 +89,10 @@
         return layer.property("ADBE Transform Group").property(matchName);
     }
 
-    function position(layer) {
-        return transform(layer, "ADBE Position");
-    }
-
-    function scale(layer) {
-        return transform(layer, "ADBE Scale");
-    }
-
-    function rotation(layer) {
-        return transform(layer, "ADBE Rotate Z");
-    }
+    function position(layer) { return transform(layer, "ADBE Position"); }
+    function scale(layer) { return transform(layer, "ADBE Scale"); }
+    function rotation(layer) { return transform(layer, "ADBE Rotate Z"); }
+    function opacity(layer) { return transform(layer, "ADBE Opacity"); }
 
     function addTarget(comp, name, point) {
         var layer = comp.layers.addShape();
@@ -107,10 +116,18 @@
 
     function addTargets(comp, points, prefix) {
         var layers = [];
-        for (var i = 0; i < points.length; i++) {
-            layers.push(addTarget(comp, prefix + " " + (i + 1), points[i]));
-        }
+        for (var i = 0; i < points.length; i++) layers.push(addTarget(comp, prefix + " " + (i + 1), points[i]));
         return layers;
+    }
+
+    // The leader fades in over 0-1 s, so its motion never affects ordering.
+    function animate(layer) {
+        var property = opacity(layer);
+        property.setValueAtTime(0, 0);
+        property.setValueAtTime(1, 100);
+        for (var i = 1; i <= property.numKeys; i++) {
+            property.setInterpolationTypeAtKey(i, KeyframeInterpolationType.LINEAR, KeyframeInterpolationType.LINEAR);
+        }
     }
 
     function selectLayers(comp, layers) {
@@ -118,19 +135,15 @@
         for (i = 0; i < layers.length; i++) layers[i].selected = true;
     }
 
+    // The first layer is the leader.
     function create(comp, layers, orderId) {
+        if (opacity(layers[0]).numKeys === 0) animate(layers[0]);
         selectLayers(comp, layers);
-        return api.createRig(comp, layers, ["y"], true, orderId);
+        return api.createRig(comp, layers, orderId, "off");
     }
 
     function scatteredTargets(comp, prefix) {
-        return addTargets(comp, [
-            [50, 50],
-            [300, 300],
-            [550, 50],
-            [550, 550],
-            [50, 550]
-        ], prefix);
+        return addTargets(comp, [[50, 50], [300, 300], [550, 50], [550, 550], [50, 550]], prefix);
     }
 
     app.beginUndoGroup(TEST_NAME);
@@ -140,47 +153,73 @@
         $.global.__CASCADE_TEST_MODE__ = true;
         $.evalFile(scriptFile);
         api = $.global.__CASCADE_TEST_API__;
-        delete $.global.__CASCADE_TEST_MODE__;
+        $.global.__CASCADE_TEST_MODE__ = undefined;
         assertTrue(api, "Cascade test API did not load.");
         testFolder = app.project.items.addFolder(FIXTURE_PREFIX + sessionId);
 
-        test("Left to right uses visible X and Y tie-breaking", function () {
+        test("Left uses visible X with Y tie-breaking", function () {
             var comp = makeFixture("Left");
             var layers = addTargets(comp, [[500, 50], [100, 500], [300, 300], [100, 20]], "Left");
             create(comp, layers, "left");
-            assertStep(layers[3], 0, "Upper far-left layer was not first.");
-            assertStep(layers[1], 1, "Lower far-left layer did not follow the upper layer.");
-            assertStep(layers[2], 2, "Middle layer step is wrong.");
-            assertStep(layers[0], 3, "Right layer was not last.");
+            assertSteps(layers, [3, 1, 2, 0], "Left step is wrong.");
         });
 
-        test("Right to left reverses visible X while keeping deterministic ties", function () {
+        test("Right reverses visible X while keeping deterministic ties", function () {
             var comp = makeFixture("Right");
             var layers = addTargets(comp, [[500, 50], [100, 500], [300, 300], [100, 20]], "Right");
             create(comp, layers, "right");
-            assertStep(layers[0], 0, "Right layer was not first.");
-            assertStep(layers[2], 1, "Middle layer step is wrong.");
-            assertStep(layers[3], 2, "Upper far-left tie was not deterministic.");
-            assertStep(layers[1], 3, "Lower far-left layer was not last.");
+            assertSteps(layers, [0, 3, 1, 2], "Right step is wrong.");
         });
 
-        test("Center first uses 2D distance in a scattered layout", function () {
+        test("Center uses 2D distance in a scattered layout", function () {
             var comp = makeFixture("Center");
             var layers = scatteredTargets(comp, "Center");
             create(comp, layers, "center");
-            var expected = [1, 0, 3, 4, 2];
-            for (var i = 0; i < layers.length; i++) {
-                assertStep(layers[i], expected[i], "Center-first spatial step is wrong.");
-            }
+            assertSteps(layers, [1, 0, 3, 4, 2], "Center step is wrong.");
         });
 
-        test("Edges first uses reverse 2D distance in a scattered layout", function () {
+        test("Edges uses reverse 2D distance in a scattered layout", function () {
             var comp = makeFixture("Edges");
             var layers = scatteredTargets(comp, "Edges");
             create(comp, layers, "edges");
-            var expected = [0, 4, 2, 3, 1];
-            for (var i = 0; i < layers.length; i++) {
-                assertStep(layers[i], expected[i], "Edges-first spatial step is wrong.");
+            assertSteps(layers, [0, 4, 2, 3, 1], "Edges step is wrong.");
+        });
+
+        test("Top and Bottom use visible Y with X tie-breaking", function () {
+            var comp = makeFixture("Top_Bottom");
+            var layers = scatteredTargets(comp, "Vertical");
+            var rig = create(comp, layers, "top");
+            assertSteps(layers, [0, 2, 1, 4, 3], "Top step is wrong.");
+            api.updateRig(comp, rig.instanceId, "bottom", "off", []);
+            assertSteps(layers, [3, 2, 4, 1, 0], "Bottom step is wrong.");
+        });
+
+        test("Leader spreads outward from the leader layer", function () {
+            var comp = makeFixture("Leader");
+            var layers = scatteredTargets(comp, "Spread");
+            create(comp, [layers[2], layers[0], layers[1], layers[3], layers[4]], "leader");
+            assertSteps(layers, [2, 1, 0, 3, 4], "Leader step is wrong.");
+        });
+
+        test("Every order staggers five followers Delay frames apart", function () {
+            var comp = makeFixture("All_Orders");
+            var layers = scatteredTargets(comp, "Timed");
+            layers.push(addTarget(comp, "Timed 6", [420, 180]));
+            var orders = ["left", "right", "center", "edges", "top", "bottom", "leader", "random"];
+            for (var o = 0; o < orders.length; o++) {
+                var rig = create(comp, layers, orders[o]);
+                var leaderStep = stepOf(layers[0]);
+                var seen = {};
+                for (var i = 0; i < layers.length; i++) {
+                    var step = stepOf(layers[i]);
+                    assertTrue(!seen[String(step)] && step >= 0 && step < layers.length, orders[o] + " repeated a step.");
+                    seen[String(step)] = true;
+                    var halfway = (step - leaderStep) * DELAY + 0.5;
+                    var value = opacity(layers[i]).valueAtTime(halfway, false);
+                    assertTrue(Math.abs(value - 50) < 0.1, orders[o] + ": " + layers[i].name +
+                        " is not halfway at its step time (got " + value + ").");
+                }
+                api.removeRig(comp, rig.instanceId);
             }
         });
 
@@ -200,8 +239,7 @@
             var firstX = layers[0].sourcePointToComp([0, 0])[0];
             var secondX = layers[1].sourcePointToComp([0, 0])[0];
             create(comp, layers, "left");
-            assertStep(layers[0], firstX < secondX ? 0 : 1,
-                "Parented ordering ignored visible comp-space X.");
+            assertStep(layers[0], firstX < secondX ? 0 : 1, "Parented ordering ignored visible comp-space X.");
         });
 
         test("Ordering samples animated positions at the current frame", function () {
@@ -235,31 +273,35 @@
             }
         });
 
-        test("Random remains unchanged on Update", function () {
+        test("Random is kept on Update and new layers go last", function () {
             var comp = makeFixture("Random_Update");
-            var layers = addTargets(comp, [
-                [50, 50], [150, 100], [250, 150], [350, 200], [450, 250]
-            ], "Random");
+            var layers = addTargets(comp, [[50, 50], [150, 100], [250, 150], [350, 200], [450, 250]], "Random");
             var rig = create(comp, layers, "random");
             var before = [];
-            for (var i = 0; i < layers.length; i++) {
-                before.push(Number(api.parseRigLine(layers[i].comment).step));
-            }
-            api.updateRig(comp, rig.instanceId, ["y"], false, "random");
-            for (i = 0; i < layers.length; i++) {
-                assertStep(layers[i], before[i], "Random Update changed a stored step.");
-            }
+            for (var i = 0; i < layers.length; i++) before.push(stepOf(layers[i]));
+            var extra = addTarget(comp, "Random extra", [10, 10]);
+            api.updateRig(comp, rig.instanceId, "random", "wave", [extra]);
+            for (i = 0; i < layers.length; i++) assertStep(layers[i], before[i], "Random Update changed a stored step.");
+            assertStep(extra, layers.length, "The added layer was not placed last.");
         });
 
-        assertTrue(testsRun === EXPECTED_TESTS,
-            "Expected " + EXPECTED_TESTS + " tests but ran " + testsRun + ".");
+        test("Changing From on Update recomputes every step", function () {
+            var comp = makeFixture("Update_Order");
+            var layers = addTargets(comp, [[100, 200], [300, 200], [500, 200]], "Row");
+            var rig = create(comp, layers, "left");
+            assertSteps(layers, [0, 1, 2], "Left step is wrong.");
+            api.updateRig(comp, rig.instanceId, "right", "off", []);
+            assertSteps(layers, [2, 1, 0], "Right after Update step is wrong.");
+        });
 
+        assertTrue(testsRun === EXPECTED_TESTS, "Expected " + EXPECTED_TESTS + " tests but ran " + testsRun + ".");
     } catch (fatalError) {
         failed++;
         results.push("FAIL FATAL - " + errorText(fatalError));
+        failures.push("FAIL FATAL - " + errorText(fatalError));
     } finally {
-        delete $.global.__CASCADE_TEST_MODE__;
-        delete $.global.__CASCADE_TEST_API__;
+        $.global.__CASCADE_TEST_MODE__ = undefined;
+        $.global.__CASCADE_TEST_API__ = undefined;
         if (failed === 0 && testFolder) {
             try { testFolder.remove(); } catch (folderError) {}
         }
@@ -269,21 +311,13 @@
         try { app.endUndoGroup(); } catch (undoError) {}
     }
 
-    var reportFile = new File(
-        Folder.temp.fullName + "/Cascade-Order-SelfTest-" + sessionId + ".txt"
-    );
+    var reportFile = new File(Folder.temp.fullName + "/Cascade-Order-SelfTest-" + sessionId + ".txt");
     var reportWritten = false;
     try {
         reportFile.encoding = "UTF-8";
         if (reportFile.open("w")) {
-            reportFile.write(
-                TEST_NAME + "\n" +
-                "Session: " + sessionId + "\n" +
-                "After Effects: " + app.version + "\n" +
-                "Passed: " + passed + "\n" +
-                "Failed: " + failed + "\n\n" +
-                results.join("\n")
-            );
+            reportFile.write(TEST_NAME + "\nSession: " + sessionId + "\nAfter Effects: " + app.version +
+                "\nPassed: " + passed + "\nFailed: " + failed + "\n\n" + results.join("\n"));
             reportFile.close();
             reportWritten = true;
         }
@@ -292,13 +326,12 @@
     }
 
     var summary = passed + " passed | " + failed + " failed";
-    var fixtureText = failedFixtures.length > 0 ?
-        "\n\nFailed fixtures preserved:\n- " + failedFixtures.join("\n- ") :
-        "\n\nPassing fixtures removed.";
-    alert(
-        summary + fixtureText +
-        (reportWritten ? "\n\nReport: " + reportFile.fsName : ""),
-        TEST_NAME
-    );
-
+    if (unattended) {
+        $.global.AE_SELFTEST.report(failed === 0, summary, failures.concat(failedFixtures.length > 0 ?
+            ["Failed fixtures preserved: " + failedFixtures.join(", ")] : []));
+    } else {
+        alert(summary + (failedFixtures.length > 0 ?
+            "\n\nFailed fixtures preserved:\n- " + failedFixtures.join("\n- ") : "\n\nPassing fixtures removed.") +
+            (reportWritten ? "\n\nReport: " + reportFile.fsName : ""), TEST_NAME);
+    }
 })();

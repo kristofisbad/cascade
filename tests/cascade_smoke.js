@@ -1,226 +1,553 @@
+// Linux/Node smoke test for Cascade.jsx: the property engine against mock
+// property trees, the generated expressions evaluated against mock layers,
+// and structural rules for the host source.
 var assert = require("assert");
 var fs = require("fs");
 var path = require("path");
 
 var cascadePath = path.resolve(__dirname, "..", "Cascade.jsx");
 var source = fs.readFileSync(cascadePath, "utf8");
-var focusedOrderTestPath = path.resolve(__dirname, "Cascade-Order-SelfTest.jsx");
-var focusedOrderTest = fs.readFileSync(focusedOrderTestPath, "utf8");
-var comprehensiveTestPath = path.resolve(__dirname, "Cascade-SelfTest.jsx");
-var comprehensiveTest = fs.readFileSync(comprehensiveTestPath, "utf8");
+var selfTest = fs.readFileSync(path.resolve(__dirname, "Cascade-SelfTest.jsx"), "utf8");
+var orderTest = fs.readFileSync(path.resolve(__dirname, "Cascade-Order-SelfTest.jsx"), "utf8");
 var start = source.indexOf("var PANEL_NAME");
-var end = source.indexOf("// ========== COMPACT SCRIPTUI");
-
+var end = source.indexOf("// ========== SCRIPTUI");
 assert(start >= 0, "Could not find the Cascade constants section.");
 assert(end > start, "Could not find the end of the testable Cascade section.");
 
-var api = new Function(
+// ---------- AE mocks ----------
+
+var PropertyType = { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 };
+var PropertyValueType = {
+    NO_VALUE: 6412, ThreeD_SPATIAL: 6413, ThreeD: 6414, TwoD_SPATIAL: 6415, TwoD: 6416,
+    OneD: 6417, COLOR: 6418, CUSTOM_VALUE: 6419, MARKER: 6420, LAYER_INDEX: 6421,
+    MASK_INDEX: 6422, SHAPE: 6423, TEXT_DOCUMENT: 6424
+};
+var KeyframeInterpolationType = { LINEAR: 6612, BEZIER: 6613, HOLD: 6614 };
+function CompItem() {}
+
+function lerp(a, b, f) {
+    if (typeof a === "number") return a + (b - a) * f;
+    var out = [];
+    for (var i = 0; i < a.length; i++) out.push(a[i] + (b[i] - a[i]) * f);
+    return out;
+}
+
+function prop(spec) {
+    var p = {
+        propertyType: PropertyType.PROPERTY,
+        matchName: spec.matchName,
+        name: spec.name || spec.matchName,
+        propertyValueType: spec.type || (typeof spec.value === "number" ? PropertyValueType.OneD : PropertyValueType.TwoD),
+        canSetExpression: spec.canSetExpression !== false,
+        expression: spec.expression || "",
+        expressionEnabled: true,
+        expressionError: "",
+        isDropdownEffect: !!spec.dropdown,
+        keys: spec.keys || [],
+        staticValue: spec.value,
+        get numKeys() { return this.keys.length; },
+        get value() { return this.valueAtTime(0, true); },
+        keyTime: function (i) { return this.keys[i - 1].time; },
+        keyValue: function (i) { return this.keys[i - 1].value; },
+        key: function (i) { return { time: this.keys[i - 1].time, value: this.keys[i - 1].value }; },
+        keyInInterpolationType: function (i) {
+            return this.keys[i - 1].hold ? KeyframeInterpolationType.HOLD : KeyframeInterpolationType.LINEAR;
+        },
+        keyOutInterpolationType: function (i) { return this.keyInInterpolationType(i); },
+        valueAtTime: function (t) {
+            var keys = this.keys;
+            if (keys.length === 0) return this.staticValue;
+            if (t <= keys[0].time) return keys[0].value;
+            for (var i = 0; i < keys.length - 1; i++) {
+                if (t < keys[i + 1].time) {
+                    if (keys[i].hold) return keys[i].value;
+                    return lerp(keys[i].value, keys[i + 1].value, (t - keys[i].time) / (keys[i + 1].time - keys[i].time));
+                }
+            }
+            return keys[keys.length - 1].value;
+        }
+    };
+    for (var extra in spec.extra || {}) p[extra] = spec.extra[extra];
+    return p;
+}
+
+// Groups and layers are callable, like expression property groups.
+function group(matchName, name, children, indexed) {
+    var g = function (key) { return g.property(key); };
+    g.propertyType = indexed ? PropertyType.INDEXED_GROUP : PropertyType.NAMED_GROUP;
+    g.matchName = matchName;
+    g.displayName = name || matchName;
+    attachChildren(g, children);
+    return g;
+}
+
+function attachChildren(g, children) {
+    g.children = children;
+    g.numProperties = children.length;
+    for (var i = 0; i < children.length; i++) children[i].propertyIndex = i + 1;
+    g.property = function (key) {
+        if (typeof key === "number") return children[key - 1] || null;
+        for (var c = 0; c < children.length; c++) {
+            if (children[c].matchName === key) return children[c];
+        }
+        for (c = 0; c < children.length; c++) {
+            if (childName(children[c]) === key) return children[c];
+        }
+        return null;
+    };
+}
+
+function childName(child) {
+    return typeof child === "function" ? child.displayName : child.name;
+}
+
+// Function objects have a read-only `name`, so groups expose displayName
+// and the engine's `name` reads go through this wrapper.
+function nameable(g) {
+    Object.defineProperty(g, "name", { get: function () { return g.displayName; } });
+    return g;
+}
+
+function namedGroup(matchName, name, children, indexed) {
+    var g = group(matchName, name, children, indexed);
+    try { nameable(g); } catch (error) {}
+    return g;
+}
+
+var nextLayerIndex = 1;
+function layer(name, children, options) {
+    var l = function (key) { return l.property(key); };
+    attachChildren(l, children);
+    l.index = nextLayerIndex++;
+    l.layerName = name;
+    try { Object.defineProperty(l, "name", { get: function () { return l.layerName; } }); } catch (error) {}
+    l.threeDLayer = !!(options && options.threeD);
+    l.comment = "";
+    l.locked = false;
+    l.containingComp = { id: 1 };
+    return l;
+}
+
+function transformGroup(children) {
+    return namedGroup("ADBE Transform Group", "Transform", children);
+}
+
+function effectsGroup(effects) {
+    return namedGroup("ADBE Effect Parade", "Effects", effects, true);
+}
+
+function blurEffect(name, blur) {
+    return namedGroup("ADBE Gaussian Blur 2", name || "Gaussian Blur", [
+        prop({ matchName: "ADBE Gaussian Blur 2-0001", name: "Blurriness", value: 0, keys: blur }),
+        prop({ matchName: "ADBE Gaussian Blur 2-0002", name: "Blur Dimensions", value: 1, dropdown: true })
+    ]);
+}
+
+function rectangleContents(groupName, size, color, pathKeys) {
+    return namedGroup("ADBE Root Vectors Group", "Contents", [
+        namedGroup("ADBE Vector Group", groupName, [
+            namedGroup("ADBE Vectors Group", "Contents", [
+                namedGroup("ADBE Vector Shape - Rect", "Rectangle Path 1", [
+                    prop({ matchName: "ADBE Vector Rect Size", name: "Size", value: [100, 100], keys: size })
+                ]),
+                namedGroup("ADBE Vector Shape - Group", "Path 1", [
+                    prop({ matchName: "ADBE Vector Shape", name: "Path", value: 0, type: PropertyValueType.SHAPE, keys: pathKeys })
+                ]),
+                namedGroup("ADBE Vector Graphic - Fill", "Fill 1", [
+                    prop({ matchName: "ADBE Vector Fill Color", name: "Color", value: [1, 0, 0, 1], type: PropertyValueType.COLOR, keys: color })
+                ])
+            ], true)
+        ])
+    ], true);
+}
+
+function positionProps(value, keys, separated, separatedKeys) {
+    var position = prop({ matchName: "ADBE Position", name: "Position", value: value, keys: separated ? [] : keys,
+        type: PropertyValueType.TwoD_SPATIAL, extra: { isSeparationLeader: true, dimensionsSeparated: !!separated } });
+    var list = [position];
+    for (var k = 0; k < 2; k++) {
+        list.push(prop({ matchName: "ADBE Position_" + k, name: k === 0 ? "X Position" : "Y Position", value: value[k],
+            keys: separated && separatedKeys ? separatedKeys[k] : [],
+            extra: { isSeparationFollower: true, separationLeader: position } }));
+    }
+    position.getSeparationFollower = function (k) { return list[k + 1]; };
+    return list;
+}
+
+// ---------- Load the engine ----------
+
+var api = new Function("PropertyType", "PropertyValueType", "KeyframeInterpolationType", "CompItem", "app",
     source.slice(start, end) +
     "\nreturn {" +
-    "buildExpression: buildExpression," +
-    "expressionIsOurs: expressionIsOurs," +
-    "expressionInstanceId: expressionInstanceId," +
-    "expressionKind: expressionKind," +
-    "expressionOwnedBy: expressionOwnedBy," +
-    "buildRigLine: buildRigLine," +
-    "parseRigLine: parseRigLine," +
-    "stripRigLine: stripRigLine," +
-    "sortPointEntries: sortPointEntries," +
-    "stepIndexes: stepIndexes," +
-    "reducedSampleIndexes: reducedSampleIndexes" +
+    "scanLeader: scanLeader, matchFollower: matchFollower, planRig: planRig," +
+    "buildFollowerExpression: buildFollowerExpression, buildLeaderExpression: buildLeaderExpression," +
+    "targetExpression: targetExpression, sortPointEntries: sortPointEntries, assignSteps: assignSteps," +
+    "parseRigLine: parseRigLine, buildRigLine: buildRigLine, stripRigLine: stripRigLine," +
+    "expressionOwnedBy: expressionOwnedBy, expressionKey: expressionKey, expressionIsHold: expressionIsHold," +
+    "isOldCascadeExpression: isOldCascadeExpression, isOldRigComment: isOldRigComment," +
+    "linkNameFromExpression: linkNameFromExpression, reducedSampleIndexes: reducedSampleIndexes," +
+    "changeSampleIndexes: changeSampleIndexes, KIND_ADD: KIND_ADD, KIND_SCALE: KIND_SCALE, KIND_EXACT: KIND_EXACT" +
     "};"
-)();
+)(PropertyType, PropertyValueType, KeyframeInterpolationType, CompItem, {});
 
-assert.strictEqual(api.expressionIsOurs({ expression: "// Cascade:v8:rig_1:y\nvalue;" }), true);
-assert.strictEqual(api.expressionIsOurs({ expression: "// Cascade:v7:rig_1:position\nvalue;" }), false);
-assert.strictEqual(api.expressionIsOurs({ expression: "// Cascade:v5\nvalue;" }), false);
-assert.strictEqual(api.expressionIsOurs({ expression: "// StaggeredWaveAnimator:v4\nvalue;" }), false);
-assert.strictEqual(api.expressionIsOurs({ expression: "value + 10;" }), false);
-assert.strictEqual(api.expressionInstanceId("// Cascade:v8:rig_1:y\nvalue;"), "rig_1");
-assert.strictEqual(api.expressionKind("// Cascade:v8:rig_1:y\nvalue;"), "y");
-assert.strictEqual(api.expressionOwnedBy("// Cascade:v8:rig_1:y\nvalue;", "rig_1", "y"), true);
-assert.strictEqual(api.expressionOwnedBy("// Cascade:v8:rig_10:y\nvalue;", "rig_1", "y"), false);
+// ---------- Fixture: a leader and its followers ----------
 
-var metadata = {
-    id: "rig_1",
-    role: "target",
-    loop: true,
-    order: "center",
-    step: 2,
-    maxStep: 4,
-    linkName: "Cascade Link 2",
-    props: ["y", "opacity"]
+var leader = layer("Leader Card", [
+    transformGroup(positionProps([100, 500], [{ time: 0, value: [100, 500] }, { time: 1, value: [100, 300] }]).concat([
+        prop({ matchName: "ADBE Scale", name: "Scale", value: [100, 100], keys: [{ time: 0, value: [0, 0] }, { time: 1, value: [100, 100] }] }),
+        prop({ matchName: "ADBE Rotate Z", name: "Rotation", value: 0, keys: [{ time: 0.5, value: 0 }] }),
+        prop({ matchName: "ADBE Opacity", name: "Opacity", value: 100, keys: [{ time: 0, value: 0 }, { time: 0.5, value: 100 }] })
+    ])),
+    effectsGroup([blurEffect("Gaussian Blur", [{ time: 0, value: 20 }, { time: 1, value: 0 }])]),
+    rectangleContents("Rectangle 1",
+        [{ time: 0, value: [50, 50] }, { time: 1, value: [100, 100] }],
+        [{ time: 0, value: [0, 0, 1, 1] }, { time: 1, value: [1, 0, 0, 1] }],
+        [{ time: 0, value: 0 }, { time: 1, value: 1 }])
+]);
+
+function follower(name, position, options) {
+    options = options || {};
+    var transform = positionProps(position, [], options.separated).concat([
+        prop({ matchName: "ADBE Scale", name: "Scale", value: [50, 50] }),
+        prop({ matchName: "ADBE Opacity", name: "Opacity", value: 60, expression: options.opacityExpression || "" })
+    ]);
+    var children = [transformGroup(transform)];
+    if (!options.noBlur) children.push(effectsGroup([blurEffect("Gaussian Blur", [])]));
+    children.push(rectangleContents(options.rectName || "Rectangle 1", [], [], []));
+    return layer(name, children, options);
+}
+
+var followerA = follower("Card A", [300, 300]);
+var followerB = follower("Card B", [500, 300], { rectName: "Rectangle 2", opacityExpression: "wiggle(1, 5)" });
+var followerC = follower("Card C", [700, 300], { separated: true, noBlur: true });
+
+// ---------- Leader scan ----------
+
+var scan = api.scanLeader(leader, "");
+function sourceByMatch(matchName) {
+    for (var i = 0; i < scan.sources.length; i++) if (scan.sources[i].matchName === matchName) return scan.sources[i];
+    return null;
+}
+assert.strictEqual(scan.sources.length, 6, "six keyed properties are wired");
+assert.strictEqual(sourceByMatch("ADBE Rotate Z"), null, "a single key is not animation");
+assert.strictEqual(sourceByMatch("ADBE Position").kind, api.KIND_ADD);
+assert.strictEqual(sourceByMatch("ADBE Position").combinedPosition, true);
+assert.strictEqual(sourceByMatch("ADBE Scale").kind, api.KIND_SCALE);
+assert.strictEqual(sourceByMatch("ADBE Opacity").kind, api.KIND_SCALE);
+assert.strictEqual(sourceByMatch("ADBE Gaussian Blur 2-0001").kind, api.KIND_ADD);
+assert.strictEqual(sourceByMatch("ADBE Vector Rect Size").kind, api.KIND_SCALE);
+assert.strictEqual(sourceByMatch("ADBE Vector Fill Color").kind, api.KIND_EXACT);
+assert.strictEqual(sourceByMatch("ADBE Position").accessor, '("ADBE Transform Group")("ADBE Position")');
+assert.strictEqual(sourceByMatch("ADBE Gaussian Blur 2-0001").accessor,
+    '("ADBE Effect Parade")("Gaussian Blur")("ADBE Gaussian Blur 2-0001")');
+assert.strictEqual(sourceByMatch("ADBE Vector Rect Size").accessor,
+    '("ADBE Root Vectors Group")("Rectangle 1")("ADBE Vectors Group")("Rectangle Path 1")("ADBE Vector Rect Size")');
+assert.strictEqual(scan.skipped.length, 1, "the shape path is skipped");
+assert(/Path: not copied\.$/.test(scan.skipped[0]), scan.skipped[0]);
+
+// ---------- Follower matching ----------
+
+function targetFor(match, matchName) {
+    for (var t = 0; t < match.targets.length; t++) {
+        for (var p = 0; p < match.targets[t].parts.length; p++) {
+            if (scan.sources[match.targets[t].parts[p].source].matchName === matchName) return match.targets[t];
+        }
+    }
+    return null;
+}
+
+var matchA = api.matchFollower(followerA, scan.sources, "");
+assert.strictEqual(matchA.targets.length, 6, "a matching follower wires every property");
+assert.strictEqual(matchA.skipped.length, 0);
+
+var matchB = api.matchFollower(followerB, scan.sources, "");
+assert(targetFor(matchB, "ADBE Vector Rect Size"), "Rectangle 2 matches by match name and position");
+assert.strictEqual(targetFor(matchB, "ADBE Opacity"), null, "a user expression is never replaced");
+assert(/Opacity: has its own expression\.$/.test(matchB.skipped[0]), matchB.skipped[0]);
+
+var matchC = api.matchFollower(followerC, scan.sources, "");
+assert(/Blurriness: no match\.$/.test(matchC.skipped[0]), matchC.skipped.join("|"));
+var separatedX = null;
+var separatedY = null;
+for (var ct = 0; ct < matchC.targets.length; ct++) {
+    if (matchC.targets[ct].key === "ADBE Transform Group/ADBE Position_0") separatedX = matchC.targets[ct];
+    if (matchC.targets[ct].key === "ADBE Transform Group/ADBE Position_1") separatedY = matchC.targets[ct];
+}
+assert(separatedX && separatedY, "a combined leader Position drives separated follower X and Y");
+assert.deepStrictEqual([separatedX.parts[0].src, separatedX.parts[0].dst], [0, -1]);
+assert.deepStrictEqual([separatedY.parts[0].src, separatedY.parts[0].dst], [1, -1]);
+
+var separatedLeader = layer("Separated Leader", [
+    transformGroup(positionProps([100, 500], [], true, [[], [{ time: 0, value: 500 }, { time: 1, value: 300 }]]))
+]);
+var separatedScan = api.scanLeader(separatedLeader, "");
+assert.strictEqual(separatedScan.sources.length, 1, "only the keyed Y Position is wired");
+assert.strictEqual(separatedScan.sources[0].separated, 1);
+var combinedMatch = api.matchFollower(followerA, separatedScan.sources, "");
+assert.strictEqual(combinedMatch.targets.length, 1);
+assert.strictEqual(combinedMatch.targets[0].key, "ADBE Transform Group/ADBE Position");
+assert.deepStrictEqual([combinedMatch.targets[0].parts[0].src, combinedMatch.targets[0].parts[0].dst], [-1, 1]);
+
+// ---------- Planning ----------
+
+var comp = { time: 0, id: 1 };
+var plan = api.planRig(comp, leader, [followerA, leader, followerB, followerC], "left", "off", null, "rig_1", null);
+assert.strictEqual(plan.startAtLayout, false, "followers at the leader's last key are an intro");
+assert.deepStrictEqual(plan.range, [0, 1]);
+assert.strictEqual(plan.leaderStep, 0, "the left-most layer plays first");
+var planSteps = [];
+for (var pe = 0; pe < plan.entries.length; pe++) planSteps.push(plan.entries[pe].step);
+assert.deepStrictEqual(planSteps, [1, 0, 2, 3]);
+assert.strictEqual(plan.entries[1].targets.length, 0, "Loop Off gives the leader no expressions");
+var loopPlan = api.planRig(comp, leader, [followerA, leader], "left", "wave", null, "rig_1", null);
+assert.strictEqual(loopPlan.entries[1].targets.length, 6, "Loop gives the leader one loop per property");
+
+var outroLeader = layer("Outro Leader", [
+    transformGroup(positionProps([100, 300], [{ time: 0, value: [100, 300] }, { time: 1, value: [100, 500] }]))
+]);
+var outroPlan = api.planRig(comp, outroLeader, [outroLeader, followerA], "left", "off", null, "rig_2", null);
+assert.strictEqual(outroPlan.startAtLayout, true, "followers at the leader's first key start at the layout");
+
+assert.throws(function () {
+    api.planRig(comp, layer("Still", [transformGroup(positionProps([0, 0], []))]), [followerA], "left", "off", null, "x", null);
+}, function (error) { return error.cascadeShort === "Animate one layer first."; });
+
+// ---------- Generated expressions ----------
+
+var FPS = 25;
+var controls = {
+    delay: 4,
+    startAtLayout: 0,
+    leader: leader
 };
-var rigLine = api.buildRigLine(metadata);
-var parsed = api.parseRigLine("User comment\n" + rigLine);
-assert.strictEqual(rigLine.indexOf("CascadeRig:v8;"), 0);
-assert.strictEqual(parsed.id, "rig_1");
-assert.strictEqual(parsed.role, "target");
-assert.strictEqual(parsed.order, "center");
-assert.strictEqual(parsed.link, "Cascade Link 2");
-assert.strictEqual(parsed.props, "y,opacity");
-assert.strictEqual(api.stripRigLine("User comment\n" + rigLine), "User comment");
-assert.strictEqual(api.parseRigLine("CascadeRig:v7;id=old;role=target;"), null);
+var controller = layer("Cascade Controls", []);
+controller.effect = function (name) {
+    return function () {
+        if (name === "Leader") return controls.leader;
+        var current = name === "Delay" ? controls.delay : controls.startAtLayout;
+        // Controls are Property objects in AE: always truthy, valueOf reads them.
+        return { value: current, valueOf: function () { return current; } };
+    };
+};
 
-var orderIds = ["left", "right", "center", "edges", "random"];
-for (var orderIdIndex = 0; orderIdIndex < orderIds.length; orderIdIndex++) {
-    var steps = api.stepIndexes(20, orderIds[orderIdIndex]).slice().sort(function (a, b) {
-        return a - b;
-    });
-    for (var stepIndex = 0; stepIndex < steps.length; stepIndex++) {
-        assert.strictEqual(steps[stepIndex], stepIndex);
+function evaluate(expression, host, property, time) {
+    var fn = new Function("value", "time", "effect", "thisComp", "thisLayer", "valueAtTime",
+        expression + "\nreturn cascadeOut;");
+    return fn(property.valueAtTime(time, true), time,
+        function (name) { return function () { return name === "Cascade Link" ? controller : null; }; },
+        { frameDuration: 1 / FPS }, host,
+        function (t) { return property.valueAtTime(t, true); });
+}
+
+function near(actual, expected, message) {
+    if (typeof expected === "number") {
+        assert(Math.abs(actual - expected) < 0.0001, message + ": expected " + expected + ", got " + actual);
+        return;
+    }
+    assert.strictEqual(actual.length, expected.length, message + ": dimensions");
+    for (var i = 0; i < expected.length; i++) {
+        assert(Math.abs(actual[i] - expected[i]) < 0.0001,
+            message + ": component " + i + " expected " + expected[i] + ", got " + actual[i]);
     }
 }
+
+function followerExpression(planned, entryIndex, matchName, key) {
+    var entry = planned.entries[entryIndex];
+    for (var t = 0; t < entry.targets.length; t++) {
+        var target = entry.targets[t];
+        if (key && target.key !== key) continue;
+        if (target.leaderSource !== undefined) {
+            if (planned.sources[target.leaderSource].matchName === matchName) {
+                return { target: target, text: api.targetExpression(planned, entry, target, "rig_1", "Cascade Link") };
+            }
+            continue;
+        }
+        if (planned.sources[target.parts[0].source].matchName === matchName) {
+            return { target: target, text: api.targetExpression(planned, entry, target, "rig_1", "Cascade Link") };
+        }
+    }
+    return null;
+}
+
+function propertyAt(host, pathIndexes) {
+    var current = host;
+    for (var i = 0; i < pathIndexes.length; i++) current = current.property(pathIndexes[i]);
+    return current;
+}
+
+var expressionCount = 0;
+function run(planned, entryIndex, matchName, time, key) {
+    var built = followerExpression(planned, entryIndex, matchName, key);
+    assert(built, "no expression for " + matchName);
+    assert.strictEqual(built.text.indexOf("// Cascade:v9:rig_1:"), 0);
+    assert.strictEqual(/NaN|undefined/.test(built.text), false, "expression literals are complete");
+    var host = planned.entries[entryIndex].layer;
+    expressionCount++;
+    return evaluate(built.text, host, propertyAt(host, built.target.path), time);
+}
+
+// Card A is step 1, the leader step 0: Card A plays 4 frames later.
+var delay = 4 / FPS;
+near(run(plan, 0, "ADBE Position", 0), [300, 500], "intro starts displaced by the leader's change");
+near(run(plan, 0, "ADBE Position", delay), [300, 500], "a later layer waits for its delay");
+near(run(plan, 0, "ADBE Position", delay + 0.5), [300, 400], "mid animation copies the leader's change");
+near(run(plan, 0, "ADBE Position", 3), [300, 300], "the animation ends on the follower's own layout");
+near(run(plan, 0, "ADBE Scale", delay + 0.5), [25, 25], "Scale is proportional to the follower's own value");
+near(run(plan, 0, "ADBE Opacity", delay), 0, "Opacity fades from 0");
+near(run(plan, 0, "ADBE Opacity", delay + 0.25), 30, "a 60% follower fades 0 to 60");
+near(run(plan, 0, "ADBE Gaussian Blur 2-0001", delay), 20, "Blur is additive");
+near(run(plan, 0, "ADBE Vector Fill Color", delay + 0.5), [0.5, 0, 0.5, 1], "Colors are exact");
+near(run(plan, 0, "ADBE Vector Rect Size", delay), [50, 50], "Rectangle Size is proportional");
+near(run(plan, 3, "ADBE Position", 3 * delay + 0.5, "ADBE Transform Group/ADBE Position_1"), 400,
+    "separated Y follows the leader's Y");
+near(run(plan, 3, "ADBE Position", 3 * delay + 0.5, "ADBE Transform Group/ADBE Position_0"), 700,
+    "separated X keeps the follower's own X");
+
+controls.startAtLayout = 1;
+near(run(plan, 0, "ADBE Position", delay), [300, 300], "Start at layout begins at the follower's layout");
+near(run(plan, 0, "ADBE Position", 3), [300, 100], "Start at layout ends displaced");
+near(run(plan, 0, "ADBE Scale", delay), [50, 50], "Scale starts at the follower's own value");
+controls.startAtLayout = 0;
+
+// Card A was placed before the leader in a right-to-left order.
+var rightPlan = api.planRig(comp, leader, [followerA, leader], "right", "off", null, "rig_1", null);
+assert.deepStrictEqual([rightPlan.entries[0].step, rightPlan.entries[1].step], [0, 1]);
+near(run(rightPlan, 0, "ADBE Position", 0.5 - delay), [300, 400], "layers before the leader play earlier");
+
+var wavePlan = api.planRig(comp, leader, [followerA, leader], "left", "wave", null, "rig_1", null);
+near(run(wavePlan, 0, "ADBE Position", delay + 0.25), [300, 450], "Wave plays the first period");
+near(run(wavePlan, 0, "ADBE Position", delay + 1.25), [300, 450], "Wave repeats every leader period");
+near(run(wavePlan, 0, "ADBE Position", delay - 0.25), [300, 350], "Wave is already running at the comp start");
+near(run(wavePlan, 1, "ADBE Position", 0.5), [100, 400], "the leader plays its keys inside its range");
+near(run(wavePlan, 1, "ADBE Position", 1.25), [100, 450], "the leader loops with the followers");
+near(run(wavePlan, 1, "ADBE Opacity", 0.75), 100, "the shared range keeps short properties in sync");
+near(run(wavePlan, 1, "ADBE Opacity", 1.25), 50, "short properties loop on the shared range");
+
+var seqPlan = api.planRig(comp, leader, [followerA, leader, followerB], "left", "seq", null, "rig_1", null);
+var cycle = 1 + 3 * delay;
+near(run(seqPlan, 0, "ADBE Position", delay + 1), [300, 300], "Seq: the follower finishes");
+near(run(seqPlan, 0, "ADBE Position", cycle - 0.01), [300, 300], "Seq: finished layers hold until the restart");
+near(run(seqPlan, 0, "ADBE Position", cycle + 0.01), [300, 500], "Seq: everyone restarts together");
+near(run(seqPlan, 0, "ADBE Position", cycle + delay + 0.5), [300, 400], "Seq: the second cycle repeats the first");
+near(run(seqPlan, 1, "ADBE Position", cycle + 0.5), [100, 400], "Seq: the leader loops with the sequence");
+
+controls.delay = 0;
+near(run(plan, 0, "ADBE Position", 0.5), [300, 400], "Delay 0 plays every layer together");
+controls.delay = 4;
+
+controls.leader = controller;
+near(run(plan, 0, "ADBE Position", 0.5), [300, 300], "a deleted leader falls back to the own value");
+controls.leader = followerA;
+near(run(plan, 0, "ADBE Position", 0.5), [300, 300], "a leader pointing at the follower itself falls back");
+controls.leader = leader;
+
+var userExpressionLeader = layer("Pingpong Leader", [
+    transformGroup(positionProps([100, 500], [{ time: 0, value: [100, 500] }, { time: 1, value: [100, 300] }]))
+]);
+userExpressionLeader.property("ADBE Transform Group").property("ADBE Position").expression = "loopOut(\"pingpong\")";
+var userPlan = api.planRig(comp, userExpressionLeader, [userExpressionLeader, followerA], "left", "wave", null, "rig_1", null);
+assert.strictEqual(userPlan.entries[0].targets.length, 0, "a leader property with a user expression is left alone");
+assert(/copied without Cascade looping/.test(userPlan.skipped.join("|")));
+controls.leader = userExpressionLeader;
+near(run(userPlan, 1, "ADBE Position", delay + 1.25), [300, 300], "user-expression properties are copied without Cascade looping");
+controls.leader = leader;
+
+var holdExpression = api.buildFollowerExpression({
+    instanceId: "rig_1", key: "k", linkName: "Cascade Link", step: 1, leaderStep: 0, maxStep: 1, loopId: "off",
+    sources: [{ accessor: "(1)", kind: api.KIND_EXACT, hold: true, userExpression: false }],
+    parts: [{ source: 0, src: -1, dst: -1 }]
+});
+assert(api.expressionIsHold(holdExpression), "discrete properties are marked for Hold baking");
+new Function("value", "time", "effect", "thisComp", "thisLayer", "valueAtTime", holdExpression);
+
+// ---------- Ordering ----------
 
 var pointEntries = [
     { layer: { index: 5, name: "topLeft" }, x: 50, y: 50 },
     { layer: { index: 4, name: "center" }, x: 300, y: 300 },
-    { layer: { index: 3, name: "topRight" }, x: 550, y: 50 },
+    { layer: { index: 3, name: "topRight" }, x: 550, y: 60 },
     { layer: { index: 2, name: "bottomRight" }, x: 550, y: 550 },
-    { layer: { index: 1, name: "bottomLeft" }, x: 50, y: 550 }
+    { layer: { index: 1, name: "bottomLeft" }, x: 50, y: 540 }
 ];
-function pointNames(entries) {
+function pointNames(orderId, origin) {
+    var sorted = api.sortPointEntries(pointEntries, orderId, origin);
     var names = [];
-    for (var pointIndex = 0; pointIndex < entries.length; pointIndex++) {
-        names.push(entries[pointIndex].layer.name);
-    }
+    for (var i = 0; i < sorted.length; i++) names.push(sorted[i].layer.name);
     return names;
 }
-assert.deepStrictEqual(pointNames(api.sortPointEntries(pointEntries, "left")),
-    ["topLeft", "bottomLeft", "center", "topRight", "bottomRight"]);
-assert.deepStrictEqual(pointNames(api.sortPointEntries(pointEntries, "right")),
-    ["topRight", "bottomRight", "center", "topLeft", "bottomLeft"]);
-assert.deepStrictEqual(pointNames(api.sortPointEntries(pointEntries, "center")),
-    ["center", "topLeft", "bottomLeft", "topRight", "bottomRight"]);
-assert.deepStrictEqual(pointNames(api.sortPointEntries(pointEntries, "edges")),
-    ["topLeft", "bottomLeft", "topRight", "bottomRight", "center"]);
+assert.deepStrictEqual(pointNames("left"), ["topLeft", "bottomLeft", "center", "topRight", "bottomRight"]);
+assert.deepStrictEqual(pointNames("right"), ["topRight", "bottomRight", "center", "topLeft", "bottomLeft"]);
+assert.deepStrictEqual(pointNames("top"), ["topLeft", "topRight", "center", "bottomLeft", "bottomRight"]);
+assert.deepStrictEqual(pointNames("bottom"), ["bottomRight", "bottomLeft", "center", "topRight", "topLeft"]);
+assert.deepStrictEqual(pointNames("center"), ["center", "bottomLeft", "topRight", "topLeft", "bottomRight"]);
+assert.deepStrictEqual(pointNames("edges"), ["topLeft", "bottomRight", "bottomLeft", "topRight", "center"]);
+assert.deepStrictEqual(pointNames("leader", [550, 60]), ["topRight", "center", "bottomRight", "topLeft", "bottomLeft"]);
 
-var kinds = [
-    { id: "y", output: "yScalar", amount: "Y" },
-    { id: "y", output: "yVector", amount: "Y" },
-    { id: "scale", output: "scale", amount: "Scale" },
-    { id: "rotation", output: "rotation", amount: "Rotation" },
-    { id: "opacity", output: "opacity", amount: "Opacity" }
-];
-var expressionCount = 0;
-for (var loopIndex = 0; loopIndex < 2; loopIndex++) {
-    for (var kindIndex = 0; kindIndex < kinds.length; kindIndex++) {
-        var expression = api.buildExpression({
-            instanceId: "rig_1",
-            kind: kinds[kindIndex].id,
-            outputKind: kinds[kindIndex].output,
-            linkName: "Cascade Link",
-            amountName: kinds[kindIndex].amount,
-            step: 3,
-            maxStep: 7,
-            loop: loopIndex === 1
-        });
-        assert.strictEqual(expression.indexOf("// Cascade:v8:rig_1:" + kinds[kindIndex].id), 0);
-        assert.strictEqual(/NaN|undefined/.test(expression), false);
-        assert(expression.indexOf('effect("Progress")') >= 0);
-        assert(expression.indexOf('effect("Delay")') >= 0);
-        assert(expression.indexOf("Math.max(duration, (7 + 1) * delay)") >= 0);
-        assert(expression.indexOf("time < firstTime + 3 * delay") >= 0);
-        if (loopIndex === 1) assert(expression.indexOf("Math.sin(progress * Math.PI)") >= 0);
-        else assert(expression.indexOf("var motion = 1 - progress") >= 0);
-        if (kinds[kindIndex].output === "yVector") {
-            assert(expression.indexOf("[base[0], base[1] - amount * motion]") >= 0);
-            assert(expression.indexOf("base.length") === -1);
-        }
-        if (kinds[kindIndex].output === "scale") {
-            assert(expression.indexOf("[base[0] *") >= 0);
-            assert(expression.indexOf("base[2]") === -1);
-        }
-        new Function("value", "time", "effect", "thisComp", expression);
-        expressionCount++;
-    }
+var orderLayers = [followerA, leader, followerB, followerC];
+var orderIds = ["left", "right", "center", "edges", "top", "bottom", "leader", "random"];
+for (var o = 0; o < orderIds.length; o++) {
+    var steps = api.assignSteps(comp, orderLayers, orderIds[o], leader, null).slice().sort();
+    assert.deepStrictEqual(steps, [0, 1, 2, 3], orderIds[o] + " assigns unique steps");
 }
+var preserved = {};
+preserved[String(followerA.index)] = 2;
+preserved[String(leader.index)] = 0;
+preserved[String(followerB.index)] = 1;
+var keptSteps = api.assignSteps(comp, orderLayers, "random", leader, preserved);
+assert.deepStrictEqual(keptSteps, [2, 0, 1, 3], "Random keeps its steps and adds new layers last");
+
+// ---------- Ownership ----------
+
+var rigLine = api.buildRigLine({ id: "rig_1", role: "member", step: 2, link: "Cascade Link 2" });
+var parsed = api.parseRigLine("User note\n" + rigLine);
+assert.strictEqual(rigLine.indexOf("CascadeRig:v9;"), 0);
+assert.strictEqual(parsed.id, "rig_1");
+assert.strictEqual(parsed.step, "2");
+assert.strictEqual(parsed.link, "Cascade Link 2");
+assert.strictEqual(api.stripRigLine("User note\n" + rigLine), "User note");
+assert.strictEqual(api.parseRigLine("CascadeRig:v8;id=old;role=target;"), null);
+assert.strictEqual(api.isOldRigComment("CascadeRig:v8;id=old;role=target;"), true);
+assert.strictEqual(api.isOldRigComment(rigLine), false);
+assert.strictEqual(api.isOldCascadeExpression("// Cascade:v8:rig:y\nvalue;"), true);
+assert.strictEqual(api.isOldCascadeExpression("// StaggeredWaveAnimator:v4\nvalue;"), true);
+assert.strictEqual(api.isOldCascadeExpression("// Cascade:v9:rig:k\nvalue;"), false);
+assert.strictEqual(api.expressionOwnedBy("// Cascade:v9:rig_1:a/b\nvalue;", "rig_1"), true);
+assert.strictEqual(api.expressionOwnedBy("// Cascade:v9:rig_10:a/b\nvalue;", "rig_1"), false);
+assert.strictEqual(api.expressionOwnedBy("value;", ""), false);
+assert.strictEqual(api.expressionKey("// Cascade:v9:rig_1:a/b\nvalue;"), "a/b");
+var built = followerExpression(plan, 0, "ADBE Position");
+assert.strictEqual(api.linkNameFromExpression(built.text), "Cascade Link");
+
+// ---------- Bake reduction ----------
 
 assert.deepStrictEqual(api.reducedSampleIndexes([0, 1, 2], [5, 5, 5], 0.01), [0]);
 assert.deepStrictEqual(api.reducedSampleIndexes([0, 1, 2], [0, 5, 10], 0.01), [0, 2]);
 assert.deepStrictEqual(api.reducedSampleIndexes([0, 1, 2], [0, 10, 0], 0.01), [0, 1, 2]);
-assert.deepStrictEqual(
-    api.reducedSampleIndexes([0, 1, 2], [[0, 0], [5, 5], [10, 10]], 0.01),
-    [0, 2]
-);
+assert.deepStrictEqual(api.changeSampleIndexes([1, 1, 2, 2, 1]), [0, 2, 4]);
 
-assert(source.indexOf('id: "y"') >= 0);
-assert(source.indexOf('label: "Y"') >= 0);
-assert(source.indexOf('var ANIMATION_NAME = "Progress"') >= 0);
-assert(source.indexOf('var DELAY_NAME = "Delay"') >= 0);
-assert(source.indexOf('{ id: "left", label: "Left \\u2192 Right" }') >= 0);
-assert(source.indexOf('{ id: "right", label: "Right \\u2192 Left" }') >= 0);
-assert(source.indexOf('{ id: "center", label: "Center \\u2192 Out" }') >= 0);
-assert(source.indexOf('{ id: "edges", label: "Edges \\u2192 In" }') >= 0);
-assert(source.indexOf('{ id: "random", label: "Random" }') >= 0);
-assert(source.indexOf('"dropdownlist"') >= 0);
-assert(source.indexOf("orderDropdown.preferredSize.width = 150") >= 0);
-assert(source.indexOf("orderDropdown.maximumSize.width = 150") >= 0);
-assert(source.indexOf("previousOrderButton") === -1);
-assert(source.indexOf("nextOrderButton") === -1);
-assert(source.indexOf("Layer order") === -1);
-assert(source.indexOf("StaggeredWaveAnimator") === -1);
-assert(source.indexOf("LEGACY_EXPRESSION_PREFIX") === -1);
-assert(source.indexOf("selectedLegacyLayers") === -1);
-assert(source.indexOf("legacyBakePlans") === -1);
-assert(source.indexOf("removeLegacy") === -1);
-assert(source.indexOf('undefined, "Animate"') === -1);
-assert(source.indexOf('undefined, "Position"') === -1);
-assert(source.indexOf('undefined, "Loop continuously"') === -1);
-assert(source.indexOf('undefined, "Animate layers"') === -1);
-assert(source.indexOf('undefined, "Update animation"') === -1);
-assert(source.indexOf('undefined, "Keep result"') === -1);
-assert(source.indexOf('undefined, "Create"') >= 0);
-assert(source.indexOf('actionButton.text = "Update"') >= 0);
-assert(source.indexOf('undefined, "Bake"') >= 0);
-assert(source.indexOf('undefined, "Remove"') >= 0);
-assert(source.indexOf('undefined, "Loop"') >= 0);
-assert(source.indexOf("comp.layers.addShape()") >= 0);
-assert(source.indexOf("ADBE Layer Control") >= 0);
+// ---------- Host source rules ----------
+
+assert(!/[^\x00-\x7F]/.test(source), "Host source uses \\uXXXX escapes for non-ASCII text");
+assert(!/\b(let|const)\s/.test(source), "Host source is ES3: no let/const");
+assert(source.indexOf("=>") === -1, "Host source is ES3: no arrow functions");
+assert(!/\.(forEach|map|filter|reduce|some|every|trim)\(/.test(source), "Host source is ES3: no ES5 helpers");
+assert(source.indexOf("JSON.") === -1 && source.indexOf("Object.keys") === -1);
+assert(source.indexOf("app.scheduleTask") === -1, "no polling");
+assert(source.indexOf("mouseover") === -1 && source.indexOf("mousemove") === -1);
+assert(source.indexOf("comp.layers.addShape()") >= 0, "Controls is a source-free Shape layer");
 assert(source.indexOf("app.endUndoGroup();") >= 0);
-assert(source.indexOf("selectLayers(comp, members)") >= 0);
-assert(source.indexOf("sourcePointToComp(localPoint)") >= 0);
-assert(source.indexOf("pointDistanceSquared(first, center)") >= 0);
-assert(source.indexOf("app.scheduleTask") === -1);
-assert(source.indexOf("mouseover") === -1);
-assert(source.indexOf("mousemove") === -1);
-assert(source.indexOf('if (layers[i].threeDLayer) throw new Error("3D is unsupported.")') >= 0);
-assert(source.indexOf('if (members[i].threeDLayer) throw new Error("3D is unsupported.")') >= 0);
 assert(source.indexOf("Bake the work area and remove the live rig?") >= 0);
 assert.strictEqual((source.match(/confirm\(/g) || []).length, 1);
-assert(source.indexOf("finishRow.visible = false") >= 0);
-assert(source.indexOf("finishRow.visible = true") >= 0);
-assert(source.indexOf("win.minimumSize = [190, 220]") >= 0);
-assert(source.indexOf("function findUniqueEffect(") >= 0);
-assert(source.indexOf("function findControllers(") >= 0);
-assert(source.indexOf("function validateUpdateControlIdentity(") >= 0);
-assert(source.indexOf("function controllerHasUserContent") >= 0);
-assert(source.indexOf("function generatedEffectHasUserAnimation") >= 0);
-
-assert(focusedOrderTest.indexOf("var EXPECTED_TESTS = 9") >= 0);
-assert(focusedOrderTest.indexOf('create(comp, layers, "left")') >= 0);
-assert(focusedOrderTest.indexOf("Random remains unchanged on Update") >= 0);
-assert(focusedOrderTest.indexOf("visible bounds centers instead of anchor positions") >= 0);
-assert(comprehensiveTest.indexOf("var EXPECTED_TESTS = 58") >= 0);
-assert(comprehensiveTest.indexOf("Update preserves animated amounts and native keys") >= 0);
-assert(comprehensiveTest.indexOf("Bake refuses an incomplete link without changes") >= 0);
-assert(comprehensiveTest.indexOf("Create rejects mixed 3D targets atomically") >= 0);
-assert(comprehensiveTest.indexOf("Update rejects a converted 3D member atomically") >= 0);
-assert(comprehensiveTest.indexOf("Old Cascade expressions are protected") >= 0);
-assert(comprehensiveTest.indexOf("Controller has exact selected controls in fixed order") >= 0);
-assert(comprehensiveTest.indexOf("Partial controller creation cleans up its helper") >= 0);
-assert(comprehensiveTest.indexOf("Update refuses a changed Cascade Link atomically") >= 0);
-assert(comprehensiveTest.indexOf("Update refuses duplicate Cascade Links atomically") >= 0);
-assert(comprehensiveTest.indexOf("Remove preserves user content added to Controls") >= 0);
-assert(comprehensiveTest.indexOf("Remove preserves a redirected Cascade Link") >= 0);
-
-// A disabled ScriptUI button swallows the click before the mousedown refresh
-// can enable it, so panel buttons must never be disabled, and a relabeled
-// action must not run the other operation.
-assert(!/(actionButton|bakeButton|removeButton)\.enabled\s*=/.test(source),
-    "Panel buttons must never be disabled");
+assert(source.indexOf('"Cascade:v8') === -1 && source.indexOf("CascadeRig:v8") === -1, "v8 ownership is not adopted");
+assert(!/(actionButton|bakeButton|removeButton)\.enabled\s*=/.test(source), "Panel buttons are never disabled");
 assert(source.indexOf("labelAtMousedown = actionButton.text;") >= 0 &&
     source.indexOf("clickedLabel !== actionLabel(context)") >= 0,
     "A click on a relabeled Create/Update must not run the other action");
+assert(!/v9|v8/.test(source.slice(source.indexOf("function buildPanel"), source.indexOf("__CASCADE_TEST_MODE__"))),
+    "The panel shows no version number");
 
-console.log("Cascade smoke checks passed: " + expressionCount + " generated expressions and v8 helpers.");
+assert(selfTest.indexOf("AE_SELFTEST") >= 0 && orderTest.indexOf("AE_SELFTEST") >= 0,
+    "Both harnesses follow the unattended runner contract");
+assert(selfTest.indexOf("app.newProject") === -1 && orderTest.indexOf("app.newProject") === -1);
+
+console.log("Cascade smoke checks passed: " + expressionCount + " generated expressions evaluated.");
