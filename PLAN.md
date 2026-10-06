@@ -251,14 +251,17 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 
 ### Open questions to verify in AE
 
-- That the expressions also work in the Legacy ExtendScript engine (verified
-  only in the JavaScript engine).
-
-- That proportional Scale/Opacity and additive Position feel right in real
-  intros and outros, and how often layout-pose detection guesses wrong.
-- How a 3-component Position expression behaves on a 2D layer.
-- Whether hold-only keys are a reliable checkbox signal across effects.
+- Whether the expressions also work in the Legacy ExtendScript engine
+  (verified only in the JavaScript engine).
+- Whether Hold-only keys reliably mark checkboxes built into other effects
+  (verified for the Checkbox Control).
 - Preview speed with many followers and many wired properties.
+- From real use: whether proportional Scale/Opacity and additive Position feel
+  right in intros and outros, and how often layout-pose detection guesses
+  wrong.
+- After a self-test run, AE once warned "Undo group mismatch". The harnesses
+  nest Cascade's undo groups inside an outer one; dropping the outer group
+  should stop it.
 
 ## Later: ProxRig on the same engine
 
