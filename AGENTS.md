@@ -36,7 +36,7 @@ Use the shared `ae-extendscript-wsl` skill for After Effects, ExtendScript, and
 expression work. Update README and PLAN when user-visible behavior or accepted
 scope changes.
 
-Run these checks after relevant changes:
+Run these checks after every code change (seconds):
 
 ```bash
 node tests/cascade_smoke.js
@@ -47,6 +47,9 @@ cp tests/Cascade-Order-SelfTest.jsx /tmp/Cascade-order-selftest.js && node --che
 
 Run both JSX self-tests in After Effects for host verification, from WSL with
 `node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`.
+Pass `--only <case ID or part of its name>` (repeatable) to run only the cases
+the change affects; run every case when shared host code changes or before
+installing. See "Choose the checks" in the skill.
 Both harnesses follow the unattended `AE_SELFTEST` contract. The runner holds
 the shared AE session lease (`figma-to-ae-auto-session.lock` in Windows
 `%TEMP%`) and exits 3 while another run holds it: wait, and never remove or
