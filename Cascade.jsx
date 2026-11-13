@@ -220,14 +220,6 @@
         return colon === -1 ? "" : rest.substring(0, colon);
     }
 
-    function expressionKey(expression) {
-        var first = expressionFirstLine(expression);
-        if (first.indexOf(EXPRESSION_PREFIX) !== 0) return "";
-        var rest = first.substring(EXPRESSION_PREFIX.length);
-        var colon = rest.indexOf(":");
-        return colon === -1 ? "" : rest.substring(colon + 1);
-    }
-
     function expressionOwnedBy(expression, instanceId) {
         return instanceId !== "" && expressionInstanceId(expression) === instanceId;
     }
@@ -2324,7 +2316,6 @@
             scanLeader: scanLeader,
             matchFollower: matchFollower,
             expressionOwnedBy: expressionOwnedBy,
-            expressionKey: expressionKey,
             walkOwnedExpressions: walkOwnedExpressions,
             controllerHasUserContent: controllerHasUserContent,
             layerVisualCenter: layerVisualCenter,

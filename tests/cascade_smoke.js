@@ -183,7 +183,7 @@ var api = new Function("PropertyType", "PropertyValueType", "KeyframeInterpolati
     "buildFollowerExpression: buildFollowerExpression, buildLeaderExpression: buildLeaderExpression," +
     "targetExpression: targetExpression, sortPointEntries: sortPointEntries, assignSteps: assignSteps," +
     "parseRigLine: parseRigLine, buildRigLine: buildRigLine, stripRigLine: stripRigLine," +
-    "expressionOwnedBy: expressionOwnedBy, expressionKey: expressionKey, expressionIsHold: expressionIsHold," +
+    "expressionOwnedBy: expressionOwnedBy, expressionIsHold: expressionIsHold," +
     "isOldCascadeExpression: isOldCascadeExpression, isOldRigComment: isOldRigComment," +
     "linkNameFromExpression: linkNameFromExpression, reducedSampleIndexes: reducedSampleIndexes," +
     "changeSampleIndexes: changeSampleIndexes, KIND_ADD: KIND_ADD, KIND_SCALE: KIND_SCALE, KIND_EXACT: KIND_EXACT" +
@@ -546,7 +546,6 @@ assert.strictEqual(api.isOldCascadeExpression("// Cascade:v9:rig:k\nvalue;"), fa
 assert.strictEqual(api.expressionOwnedBy("// Cascade:v9:rig_1:a/b\nvalue;", "rig_1"), true);
 assert.strictEqual(api.expressionOwnedBy("// Cascade:v9:rig_10:a/b\nvalue;", "rig_1"), false);
 assert.strictEqual(api.expressionOwnedBy("value;", ""), false);
-assert.strictEqual(api.expressionKey("// Cascade:v9:rig_1:a/b\nvalue;"), "a/b");
 var built = followerExpression(plan, 0, "ADBE Position");
 assert.strictEqual(api.linkNameFromExpression(built.text), "Cascade Link");
 
