@@ -11,7 +11,7 @@
 (function cascadeSelfTest() {
     var TEST_NAME = "Cascade Self-Test v9";
     var FIXTURE_PREFIX = "__Cascade_SelfTest_";
-    var EXPECTED_TESTS = 34;
+    var EXPECTED_TESTS = 36;
     var FPS = 25;
     var DELAY = 4 / FPS;
     var unattended = !!($.global.AE_SELFTEST && $.global.AE_SELFTEST.unattended);
@@ -422,6 +422,36 @@
             assertNear(at(opacity(layers[0]), 0.75), 100, 0.1, "Short properties hold inside the range.");
             assertNear(at(opacity(layers[0]), 1.25), 50, 0.1, "Short properties loop on the shared range.");
             assertNear(at(opacity(layers[1]), DELAY + 1.25), 50, 0.1, "Followers loop on the shared range.");
+        });
+
+        test("A disabled leader expression survives Create and Remove", function () {
+            var comp = makeFixture("Leader_Disabled_Expression");
+            var layers = addRow(comp, 1, "Card");
+            linearKeys(position(layers[0]), [[0, [100, 400]], [1, [100, 200]]]);
+            position(layers[0]).expression = "loopOut(\"pingpong\")";
+            position(layers[0]).expressionEnabled = false;
+            var rig = create(comp, layers, "left", "wave");
+            assertTrue(position(layers[0]).expression === "loopOut(\"pingpong\")", "Create replaced the disabled leader expression.");
+            api.removeRig(comp, rig.instanceId);
+            assertTrue(position(layers[0]).expression === "loopOut(\"pingpong\")", "Remove cleared the disabled leader expression.");
+        });
+
+        test("Bake samples a follower whose rig line was edited away", function () {
+            var comp = makeFixture("Bake_Stripped");
+            var layers = addRow(comp, 2, "Card");
+            animateIntro(layers[0]);
+            var rig = create(comp, layers, "left", "off");
+            var samples = [0.3, 0.6, 1, 1.4, 2];
+            var expected = [];
+            for (var i = 0; i < samples.length; i++) expected.push(at(position(layers[1]), samples[i]));
+            layers[1].comment = "";
+            var result = api.bakeRig(comp, rig.instanceId);
+            assertTrue(result.keys > 0, "Bake wrote no keys.");
+            assertTrue(ownedExpressions(layers[1], rig.instanceId).length === 0, "Bake kept the follower's expressions.");
+            assertTrue(position(layers[1]).numKeys >= 2, "The stripped follower was cleared without keys.");
+            for (i = 0; i < samples.length; i++) {
+                assertNear(at(position(layers[1]), samples[i]), expected[i], 0.1, "Baked stripped follower at " + samples[i]);
+            }
         });
 
         test("A leader user expression is kept and copied without Cascade looping", function () {

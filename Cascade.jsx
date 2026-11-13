@@ -544,6 +544,9 @@
             valueType: type,
             kind: kind,
             hold: hold,
+            // foreignExpression: any non-Cascade expression, enabled or not;
+            // Cascade never writes over it. userExpression: it is also live.
+            foreignExpression: expression !== "" && !expressionOwnedBy(expression, instanceId),
             userExpression: expression !== "" && !expressionOwnedBy(expression, instanceId) &&
                 property.expressionEnabled,
             separated: inTransform ? separatedComponent(property) : -1,
@@ -663,7 +666,7 @@
     function leaderTargets(sources) {
         var targets = [];
         for (var s = 0; s < sources.length; s++) {
-            if (sources[s].userExpression) continue;
+            if (sources[s].foreignExpression) continue;
             targets.push({ path: sources[s].path, key: sources[s].key, parts: [], leaderSource: s });
         }
         return targets;
@@ -806,7 +809,9 @@
     function partCode(part, source, index) {
         var current = "cascadeCur" + index;
         var rest = "cascadeRest" + index;
-        var sampleTime = source.userExpression ? "cascadeShiftTime" : "cascadeLoopTime";
+        // A leader property Cascade may not loop (any foreign expression,
+        // even a disabled one) is followed once, like the leader itself.
+        var sampleTime = source.foreignExpression ? "cascadeShiftTime" : "cascadeLoopTime";
         var kind = String(source.kind);
         var code = "        var cascadeSrc" + index + " = cascadeLeader" + source.accessor + ";\n" +
             "        var " + current + " = cascadeSrc" + index + ".valueAtTime(" + sampleTime + ");\n" +
@@ -1417,7 +1422,7 @@
         }
         var range = sourceRange(leader, sources);
         for (i = 0; i < sources.length; i++) {
-            if (sources[i].userExpression) {
+            if (sources[i].foreignExpression) {
                 skipped.push(leader.name + SEPARATOR + sources[i].label +
                     ": has its own expression, copied without Cascade looping.");
             }
@@ -1899,10 +1904,13 @@
     // Samples every owned property before anything changes, because
     // followers read the leader.
     function bakePlansForRig(comp, instanceId, times) {
-        var rig = validateRig(comp, instanceId, true);
+        // validateRig checks the rig; the sampled layers are the deep set that
+        // bakeRig and removeRig clear, including layers with an edited comment.
+        validateRig(comp, instanceId, true);
+        var members = findRigMembers(comp, instanceId, true);
         var plans = [];
-        for (var i = 0; i < rig.members.length; i++) {
-            var layer = rig.members[i];
+        for (var i = 0; i < members.length; i++) {
+            var layer = members[i];
             walkOwnedExpressions(layer, instanceId, function (property, path, expression) {
                 plans.push(bakeCandidate(layer, property, path, expression, times));
             });

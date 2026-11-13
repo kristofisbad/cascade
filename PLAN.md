@@ -3,8 +3,8 @@
 Current plan. Git history holds how it got here.
 
 **Status:** v9 (leader-based Cascade, below) is shipped on `main`. On
-2026-10-06 in After Effects 26.5 (JavaScript expression engine) both
-self-tests passed: `Cascade-SelfTest.jsx` 34/34 and
+2026-11-13 in After Effects (JavaScript expression engine) both
+self-tests passed: `Cascade-SelfTest.jsx` 36/36 and
 `Cascade-Order-SelfTest.jsx` 13/13, and the panel screenshots at 180 and 360
 px matched the layout above. v8 is in Git history for older projects.
 

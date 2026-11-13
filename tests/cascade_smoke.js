@@ -463,6 +463,23 @@ userExpressionLeader.property("ADBE Transform Group").property("ADBE Position").
 var userPlan = api.planRig(comp, userExpressionLeader, [userExpressionLeader, followerA], "left", "wave", null, "rig_1", null);
 assert.strictEqual(userPlan.entries[0].targets.length, 0, "a leader property with a user expression is left alone");
 assert(/copied without Cascade looping/.test(userPlan.skipped.join("|")));
+var disabledLeader = layer("Disabled Leader", [
+    transformGroup(positionProps([100, 500], [{ time: 0, value: [100, 500] }, { time: 1, value: [100, 300] }]))
+]);
+var disabledPosition = disabledLeader.property("ADBE Transform Group").property("ADBE Position");
+disabledPosition.expression = "loopOut(\"pingpong\")";
+disabledPosition.expressionEnabled = false;
+var disabledPlan = api.planRig(comp, disabledLeader, [disabledLeader, followerA], "left", "wave", null, "rig_1", null);
+assert.strictEqual(disabledPlan.entries[0].targets.length, 0, "a leader property with a disabled user expression is left alone");
+assert(/Position: has its own expression/.test(disabledPlan.skipped.join("|")), "the disabled expression is reported");
+var disabledFollowerText = disabledPlan.entries.slice(1).map(function (entry) {
+    return entry.targets.map(function (target) {
+        return api.targetExpression(disabledPlan, entry, target, "rig_1", "Cascade Link");
+    }).join("\n");
+}).join("\n");
+assert(/valueAtTime\(cascadeShiftTime\)/.test(disabledFollowerText) && !/valueAtTime\(cascadeLoopTime\)/.test(disabledFollowerText),
+    "followers of an unlooped leader property do not loop either");
+
 controls.leader = userExpressionLeader;
 near(run(userPlan, 1, "ADBE Position", delay + 1.25), [300, 300], "user-expression properties are copied without Cascade looping");
 controls.leader = leader;
