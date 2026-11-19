@@ -261,18 +261,3 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 - After a self-test run, AE once warned "Undo group mismatch". The harnesses
   nest Cascade's undo groups inside an outer one; dropping the outer group
   should stop it.
-
-## Later: ProxRig on the same engine
-
-ProxRig currently has the same limit v8 has (fixed Move, Scale, Rotate,
-Opacity). Once the leader property engine is proven here:
-
-1. **Rewrite ProxRig** so its reaction is a leader pose: the leader is keyed
-   from rest to full reaction, and each target applies that change scaled by
-   the driver's proximity strength. Move (pull toward the driver) is
-   direction-based, so it stays a built-in reaction. This is a ProxRig
-   rewrite with its own plan, ownership version, and full self-test pass.
-2. **Then consider one script with two tabs**, Cascade | Proximity, sharing
-   one engine and one test suite, with each tab keeping its own simple
-   panel. Decide how the shared engine is maintained (one merged file or a
-   build step) at that point.
