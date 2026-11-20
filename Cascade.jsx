@@ -1491,82 +1491,89 @@
         return name;
     }
 
-    // Applies a plan in one undo group. Every change is journaled first, so
-    // a failure anywhere restores the project exactly.
-    function applyPlan(comp, plan, instanceId, existingController, undoName) {
+    // Applies a plan. Every change is journaled first, so a failure anywhere
+    // restores the project exactly.
+    function applyPlanCore(comp, plan, instanceId, existingController, undoName, preserveSelection) {
         var journal = [];
         var controller = existingController;
         var skipped = copyArray(plan.skipped);
-        withUndoGroup(undoName, function () {
-            var lockStates = [];
-            try {
-                if (controller && controller.locked) {
-                    lockStates.push(controller);
-                    controller.locked = false;
-                }
-                if (!controller) controller = createController(comp, instanceId, journal);
-                ensureControllerEffects(controller, journal);
-                setPropertyValue(findEffect(controller, LEADER_NAME, "ADBE Layer Control").property(1),
-                    plan.leader.index, journal);
-                var layout = findEffect(controller, LAYOUT_NAME, "ADBE Checkbox Control").property(1);
-                if (!propertyIsAnimated(layout)) setPropertyValue(layout, plan.startAtLayout ? 1 : 0, journal);
-                var linkNames = [];
-                var e;
-                for (e = 0; e < plan.entries.length; e++) {
-                    linkNames.push(ensureLink(plan.entries[e].layer, controller, journal));
-                }
-                for (e = 0; e < plan.entries.length; e++) {
-                    var entry = plan.entries[e];
-                    var wanted = {};
-                    for (var t = 0; t < entry.targets.length; t++) wanted[pathText(entry.targets[t].path)] = true;
-                    var stale = [];
-                    walkOwnedExpressions(entry.layer, instanceId, function (property, path) {
-                        if (!wanted[pathText(path)]) stale.push(path);
-                    });
-                    for (var s = 0; s < stale.length; s++) setExpressionJournaled(entry.layer, stale[s], "", journal);
-                    for (t = 0; t < entry.targets.length; t++) {
-                        var target = entry.targets[t];
-                        var expression = targetExpression(plan, entry, target, instanceId, linkNames[e]);
-                        var property = setExpressionJournaled(entry.layer, target.path, expression, journal);
-                        var problem = "";
-                        try { problem = String(property.expressionError || ""); } catch (errorReadError) {}
-                        if (problem !== "") {
-                            journal.pop()();
-                            skipped.push(entry.layer.name + SEPARATOR + property.name + ": " + problem);
-                        }
-                    }
-                    setCommentJournaled(entry.layer, rigComment(entry.layer.comment, {
-                        id: instanceId,
-                        role: "member",
-                        step: entry.step,
-                        link: linkNames[e]
-                    }), journal);
-                }
-                setCommentJournaled(controller, rigComment(controller.comment, {
-                    id: instanceId,
-                    role: "controller",
-                    order: plan.orderId,
-                    loop: plan.loopId,
-                    wired: plan.sources.length
-                }), journal);
-                // The self-test forces a failure here to prove full rollback.
-                if (typeof $ !== "undefined" && $.global && $.global.__CASCADE_TEST_FAIL__ === undoName) {
-                    throw new Error("Forced test failure.");
-                }
-                selectLayers(comp, [controller]);
-            } catch (error) {
-                for (var j = journal.length - 1; j >= 0; j--) {
-                    try { journal[j](); } catch (rollbackError) {}
-                }
-                if (!existingController) controller = null;
-                throw error;
-            } finally {
-                for (var l = 0; l < lockStates.length; l++) {
-                    try { lockStates[l].locked = true; } catch (lockError) {}
-                }
+        var previousSelection = preserveSelection && comp && comp.selectedLayers ?
+            copyArray(comp.selectedLayers) : [];
+        var lockStates = [];
+        try {
+            if (controller && controller.locked) {
+                lockStates.push(controller);
+                controller.locked = false;
             }
-        });
+            if (!controller) controller = createController(comp, instanceId, journal);
+            ensureControllerEffects(controller, journal);
+            setPropertyValue(findEffect(controller, LEADER_NAME, "ADBE Layer Control").property(1),
+                plan.leader.index, journal);
+            var layout = findEffect(controller, LAYOUT_NAME, "ADBE Checkbox Control").property(1);
+            if (!propertyIsAnimated(layout)) setPropertyValue(layout, plan.startAtLayout ? 1 : 0, journal);
+            var linkNames = [];
+            var e;
+            for (e = 0; e < plan.entries.length; e++) {
+                linkNames.push(ensureLink(plan.entries[e].layer, controller, journal));
+            }
+            for (e = 0; e < plan.entries.length; e++) {
+                var entry = plan.entries[e];
+                var wanted = {};
+                for (var t = 0; t < entry.targets.length; t++) wanted[pathText(entry.targets[t].path)] = true;
+                var stale = [];
+                walkOwnedExpressions(entry.layer, instanceId, function (property, path) {
+                    if (!wanted[pathText(path)]) stale.push(path);
+                });
+                for (var s = 0; s < stale.length; s++) setExpressionJournaled(entry.layer, stale[s], "", journal);
+                for (t = 0; t < entry.targets.length; t++) {
+                    var target = entry.targets[t];
+                    var expression = targetExpression(plan, entry, target, instanceId, linkNames[e]);
+                    var property = setExpressionJournaled(entry.layer, target.path, expression, journal);
+                    var problem = "";
+                    try { problem = String(property.expressionError || ""); } catch (errorReadError) {}
+                    if (problem !== "") {
+                        journal.pop()();
+                        skipped.push(entry.layer.name + SEPARATOR + property.name + ": " + problem);
+                    }
+                }
+                setCommentJournaled(entry.layer, rigComment(entry.layer.comment, {
+                    id: instanceId,
+                    role: "member",
+                    step: entry.step,
+                    link: linkNames[e]
+                }), journal);
+            }
+            setCommentJournaled(controller, rigComment(controller.comment, {
+                id: instanceId,
+                role: "controller",
+                order: plan.orderId,
+                loop: plan.loopId,
+                wired: plan.sources.length
+            }), journal);
+            // The self-test forces a failure here to prove full rollback.
+            if (typeof $ !== "undefined" && $.global && $.global.__CASCADE_TEST_FAIL__ === undoName) {
+                throw new Error("Forced test failure.");
+            }
+            if (!preserveSelection) selectLayers(comp, [controller]);
+        } catch (error) {
+            for (var j = journal.length - 1; j >= 0; j--) {
+                try { journal[j](); } catch (rollbackError) {}
+            }
+            if (!existingController) controller = null;
+            throw error;
+        } finally {
+            for (var l = 0; l < lockStates.length; l++) {
+                try { lockStates[l].locked = true; } catch (lockError) {}
+            }
+            if (preserveSelection) selectLayers(comp, previousSelection);
+        }
         return { controller: controller, skipped: skipped };
+    }
+
+    function applyPlan(comp, plan, instanceId, existingController, undoName) {
+        return withUndoGroup(undoName, function () {
+            return applyPlanCore(comp, plan, instanceId, existingController, undoName, false);
+        });
     }
 
     function selectLayers(comp, layers) {
@@ -1576,7 +1583,7 @@
         } catch (error) {}
     }
 
-    function createRig(comp, layers, orderId, loopId) {
+    function createRigWithMode(comp, layers, orderId, loopId, useUndoGroup, preserveSelection) {
         validateDefId(ORDER_DEFS, orderId, "order");
         validateDefId(LOOP_DEFS, loopId, "loop");
         if (!layers || layers.length < 2) throw refusal("Select 2+ layers.");
@@ -1585,16 +1592,27 @@
         var chosen = chooseLeader(layers);
         var instanceId = newInstanceId(comp);
         var plan = planRig(comp, chosen.layer, layers, orderId, loopId, null, instanceId, chosen.scan);
-        var applied = applyPlan(comp, plan, instanceId, null, "Create Cascade");
+        var applied = useUndoGroup ?
+            applyPlan(comp, plan, instanceId, null, "Create Cascade") :
+            applyPlanCore(comp, plan, instanceId, null, "Create Cascade", preserveSelection);
         return {
             instanceId: instanceId,
             controller: applied.controller,
             leader: plan.leader,
+            layers: layers,
             count: layers.length,
             wired: plan.sources.length,
             skipped: applied.skipped,
             startAtLayout: plan.startAtLayout
         };
+    }
+
+    function createRigCore(comp, layers, orderId, loopId) {
+        return createRigWithMode(comp, layers, orderId, loopId, false, true);
+    }
+
+    function createRig(comp, layers, orderId, loopId) {
+        return createRigWithMode(comp, layers, orderId, loopId, true, false);
     }
 
     // Update rescans the leader, rewires, applies From and Loop, re-detects
@@ -2322,6 +2340,19 @@
             assignSteps: assignSteps,
             buildPanel: buildPanel
         };
+        return;
+    }
+
+    if (typeof CASCADE_LIBRARY === "object" && CASCADE_LIBRARY !== null) {
+        CASCADE_LIBRARY.version = 9;
+        CASCADE_LIBRARY.createRigCore = createRigCore;
+        CASCADE_LIBRARY.validateRig = validateRig;
+        CASCADE_LIBRARY.findController = findController;
+        CASCADE_LIBRARY.findControllers = findControllers;
+        CASCADE_LIBRARY.findRigMembers = findRigMembers;
+        CASCADE_LIBRARY.parseRigLine = parseRigLine;
+        CASCADE_LIBRARY.layerRigId = layerRigId;
+        CASCADE_LIBRARY.expressionOwnedBy = expressionOwnedBy;
         return;
     }
 

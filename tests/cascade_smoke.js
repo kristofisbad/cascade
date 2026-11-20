@@ -581,4 +581,182 @@ assert(selfTest.indexOf("AE_SELFTEST") >= 0 && orderTest.indexOf("AE_SELFTEST") 
     "Both harnesses follow the unattended runner contract");
 assert(selfTest.indexOf("app.newProject") === -1 && orderTest.indexOf("app.newProject") === -1);
 
+// ---------- Library mode and createRigCore ----------
+
+var undoBeginCalls = 0;
+var undoEndCalls = 0;
+var mockDollar = { global: {} };
+var mockApp = {
+    beginUndoGroup: function () { undoBeginCalls++; },
+    endUndoGroup: function () { undoEndCalls++; }
+};
+function MockWindow() { throw new Error("Library mode must not create a Window"); }
+function MockPanel() {}
+function mockAlert(message) { throw new Error("Library mode must not call alert: " + message); }
+
+var lib = new Function(
+    "PropertyType", "PropertyValueType", "KeyframeInterpolationType", "CompItem",
+    "Window", "Panel", "alert", "$", "app",
+    "var CASCADE_LIBRARY = {};\n" + source + "\nreturn CASCADE_LIBRARY;"
+)(PropertyType, PropertyValueType, KeyframeInterpolationType, CompItem,
+    MockWindow, MockPanel, mockAlert, mockDollar, mockApp);
+
+assert.strictEqual(lib.version, 9, "Library exports major version 9");
+assert.strictEqual(typeof lib.createRigCore, "function");
+assert.strictEqual(typeof lib.validateRig, "function");
+assert.strictEqual(typeof lib.findController, "function");
+assert.strictEqual(typeof lib.findControllers, "function");
+assert.strictEqual(typeof lib.findRigMembers, "function");
+assert.strictEqual(typeof lib.parseRigLine, "function");
+assert.strictEqual(typeof lib.layerRigId, "function");
+assert.strictEqual(typeof lib.expressionOwnedBy, "function");
+
+function makeEffectProp(initialValue) {
+    return {
+        value: initialValue,
+        numKeys: 0,
+        expression: "",
+        setValue: function (v) { this.value = v; }
+    };
+}
+
+function makeMockEffect(matchName, name) {
+    var eff = {
+        matchName: matchName,
+        name: name || matchName,
+        propertyIndex: 1,
+        props: [makeEffectProp(matchName === "ADBE Layer Control" ? null : 0)],
+        property: function (idx) { return this.props[idx - 1] || null; },
+        moveTo: function (newIdx) {
+            if (!eff._parade) return;
+            var arr = eff._parade.children;
+            var cur = arr.indexOf(eff);
+            if (cur >= 0) {
+                arr.splice(cur, 1);
+                arr.splice(newIdx - 1, 0, eff);
+                for (var i = 0; i < arr.length; i++) arr[i].propertyIndex = i + 1;
+            }
+        },
+        remove: function () {
+            if (!eff._parade) return;
+            var arr = eff._parade.children;
+            var cur = arr.indexOf(eff);
+            if (cur >= 0) {
+                arr.splice(cur, 1);
+                eff._parade.numProperties = arr.length;
+                for (var i = 0; i < arr.length; i++) arr[i].propertyIndex = i + 1;
+            }
+        }
+    };
+    return eff;
+}
+
+function makeMutableEffectsGroup() {
+    var g = effectsGroup([]);
+    g.canAddProperty = function (matchName) {
+        return matchName === "ADBE Layer Control" ||
+            matchName === "ADBE Slider Control" ||
+            matchName === "ADBE Checkbox Control";
+    };
+    g.addProperty = function (matchName) {
+        var eff = makeMockEffect(matchName, matchName);
+        eff._parade = g;
+        g.children.push(eff);
+        g.numProperties = g.children.length;
+        eff.propertyIndex = g.children.length;
+        return eff;
+    };
+    return g;
+}
+
+function makeLibLayer(name, posKeys, posValue) {
+    var l = layer(name, [
+        transformGroup(positionProps(posValue, posKeys)),
+        makeMutableEffectsGroup()
+    ]);
+    l.selected = false;
+    return l;
+}
+
+function makeMockComp(initialLayers) {
+    var compLayers = initialLayers.slice();
+    function syncIndexes() {
+        for (var i = 0; i < compLayers.length; i++) compLayers[i].index = i + 1;
+    }
+    syncIndexes();
+    var comp = new CompItem();
+    comp.id = 42;
+    comp.time = 0;
+    Object.defineProperty(comp, "numLayers", { get: function () { return compLayers.length; } });
+    Object.defineProperty(comp, "selectedLayers", {
+        get: function () {
+            var out = [];
+            for (var i = 0; i < compLayers.length; i++) if (compLayers[i].selected) out.push(compLayers[i]);
+            return out;
+        }
+    });
+    comp.layer = function (i) { return compLayers[i - 1]; };
+    comp.layers = {
+        addShape: function () {
+            var ctl = makeLibLayer("Shape Layer", [], [0, 0]);
+            ctl.remove = function () {
+                var idx = compLayers.indexOf(ctl);
+                if (idx >= 0) compLayers.splice(idx, 1);
+                syncIndexes();
+            };
+            // Simulate AE's addShape() auto-selecting the newly added layer.
+            for (var i = 0; i < compLayers.length; i++) compLayers[i].selected = false;
+            ctl.selected = true;
+            compLayers.unshift(ctl);
+            syncIndexes();
+            return ctl;
+        }
+    };
+    for (var i = 0; i < compLayers.length; i++) compLayers[i].containingComp = comp;
+    return comp;
+}
+
+var libLeader = makeLibLayer("Lib Leader", [{ time: 0, value: [100, 500] }, { time: 1, value: [100, 300] }], [100, 500]);
+var libFollowerA = makeLibLayer("Lib Follower A", [], [300, 300]);
+var libFollowerB = makeLibLayer("Lib Follower B", [], [500, 300]);
+var libComp = makeMockComp([libLeader, libFollowerA, libFollowerB]);
+libFollowerA.selected = true;
+
+var libResult = lib.createRigCore(libComp, [libLeader, libFollowerA, libFollowerB], "left", "off");
+assert.strictEqual(undoBeginCalls, 0, "createRigCore opens no undo group");
+assert.strictEqual(undoEndCalls, 0, "createRigCore closes no undo group");
+assert.strictEqual(libResult.count, 3);
+assert.strictEqual(libResult.wired, 1);
+assert.strictEqual(libResult.leader, libLeader);
+assert.strictEqual(libResult.layers.length, 3);
+assert(libResult.controller, "createRigCore returns the created controller layer");
+assert.strictEqual(libComp.selectedLayers.length, 1, "createRigCore preserves layer selection");
+assert.strictEqual(libComp.selectedLayers[0], libFollowerA);
+
+var validated = lib.validateRig(libComp, libResult.instanceId, true);
+assert.strictEqual(validated.controller, libResult.controller);
+assert.strictEqual(validated.leader, libLeader);
+assert.strictEqual(validated.members.length, 3);
+assert.strictEqual(lib.findController(libComp, libResult.instanceId), libResult.controller);
+assert.strictEqual(lib.findRigMembers(libComp, libResult.instanceId, false).length, 3);
+assert.strictEqual(lib.layerRigId(libResult.controller), libResult.instanceId);
+assert.strictEqual(lib.parseRigLine(libResult.controller.comment).role, "controller");
+
+// Forced rollback in createRigCore
+var rbLeader = makeLibLayer("RB Leader", [{ time: 0, value: [100, 500] }, { time: 1, value: [100, 300] }], [100, 500]);
+var rbFollower = makeLibLayer("RB Follower", [], [300, 300]);
+var rbComp = makeMockComp([rbLeader, rbFollower]);
+rbFollower.selected = true;
+mockDollar.global.__CASCADE_TEST_FAIL__ = "Create Cascade";
+assert.throws(function () {
+    lib.createRigCore(rbComp, [rbLeader, rbFollower], "left", "off");
+}, /Forced test failure\./);
+mockDollar.global.__CASCADE_TEST_FAIL__ = null;
+assert.strictEqual(undoBeginCalls, 0, "rolled-back createRigCore opens no undo group");
+assert.strictEqual(rbComp.numLayers, 2, "rollback removes the created controller");
+assert.strictEqual(rbFollower.property("ADBE Transform Group").property("ADBE Position").expression, "",
+    "rollback clears follower expressions");
+assert.strictEqual(rbFollower.comment, "", "rollback restores follower comment");
+assert.deepStrictEqual(rbComp.selectedLayers, [rbFollower], "rollback preserves layer selection");
+
 console.log("Cascade smoke checks passed: " + expressionCount + " generated expressions evaluated.");
