@@ -28,6 +28,9 @@ canonical source.
 - Use `\uXXXX` escapes for non-ASCII string literals.
 - The self-test sets `$.global.__CASCADE_TEST_FAIL__` to force a rollback; keep
   that hook in `applyPlan`.
+- Keep the `CASCADE_LIBRARY` export list, `version` (`9`), and
+  `createRigCore(comp, layers, orderId, loopId)` (undo-free, restores the
+  selection) stable: `after-effects/ae-motion-agent` calls them.
 
 ## Checks
 
@@ -38,3 +41,11 @@ self-tests (the runner exits 3 while another run holds the session lease: wait,
 never remove another run's lease):
 
 `node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
+
+Install into the panel folder the user actually runs (`install-ae-tool.mjs`
+otherwise picks the newest AE, which is not writable and holds no user panels):
+
+```bash
+AE_SCRIPTUI_DIR="/mnt/c/Program Files/Adobe/Adobe After Effects 2026/Support Files/Scripts/ScriptUI Panels" \
+  node .claude/skills/ae-extendscript-wsl/scripts/install-ae-tool.mjs Cascade.jsx
+```

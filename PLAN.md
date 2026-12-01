@@ -2,10 +2,10 @@
 
 Current plan. Git history holds how it got here.
 
-**Status:** v9 (leader-based Cascade, below) is shipped on `main`. Both
-self-tests (`Cascade-SelfTest.jsx`, `Cascade-Order-SelfTest.jsx`) pass in After
-Effects (JavaScript expression engine) and the panel matches the layout above
-at 180 and 360 px. v8 is in Git history for older projects.
+**Status:** v9 (leader-based Cascade, below) is shipped on `main`, library mode
+included. Both self-tests pass on After Effects 27.0x78 with the JavaScript
+expression engine (36/36 and 13/13, 2026-11-20), and `node tests/cascade_smoke.js`
+passes. v8 is in Git history for older projects.
 
 ## Leader-based Cascade (v9)
 
@@ -201,6 +201,24 @@ older Cascade or StaggeredWaveAnimator resources are never adopted, changed,
 or overwritten. Selecting one shows `Old Cascade found.` and refuses
 mutation.
 
+### Library mode
+
+- When `CASCADE_LIBRARY` is visible as a non-null object in the enclosing
+  scope, `Cascade.jsx` fills it and returns without building the panel:
+  `version` (`9`), `createRigCore`, and read-only rig helpers (`validateRig`,
+  `findController`, `findControllers`, `findRigMembers`, `parseRigLine`,
+  `layerRigId`, `expressionOwnedBy`).
+- `createRigCore(comp, layers, orderId, loopId)` does Create's validation,
+  planning, journal, and rollback, opens no undo group, and restores the
+  selection in its original order. It returns `{ instanceId, controller,
+  leader, layers, count, wired, skipped, startAtLayout }`.
+- The panel's Create wraps `createRig` in the `Create Cascade` undo group and
+  selects the controller. Update, Bake, and Remove are panel-only.
+- `after-effects/ae-motion-agent` pins this API (`cascade.create`, pinned to
+  commit `cf554d6`) and calls `createRigCore` on 2–50 target layers. Keep the
+  export names, `version`, and the signature stable, or change both
+  repositories together.
+
 ### Status messages
 
 Context: `Open a comp.` · `Select 2+ layers.` · `Animate one layer first.` ·
@@ -248,7 +266,9 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 - v8 rigs and user expressions are never modified.
 - The panel fits a narrow docked panel and a wide floating one.
 
-### Open questions to verify in AE
+### Open items
+
+To verify in AE:
 
 - Whether the expressions also work in the Legacy ExtendScript engine
   (verified only in the JavaScript engine).
@@ -258,6 +278,16 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 - From real use: whether proportional Scale/Opacity and additive Position feel
   right in intros and outros, and how often layout-pose detection guesses
   wrong.
+
+Known issues:
+
 - After a self-test run, AE once warned "Undo group mismatch". The harnesses
   nest Cascade's undo groups inside an outer one; dropping the outer group
-  should stop it.
+  should stop it. Not applied yet.
+- The installed panel in AE 2026 is from 2026-11-19 and predates the
+  `CASCADE_LIBRARY` hook (`cf554d6`); its own behavior is unchanged.
+  Reinstall it with `AE_SCRIPTUI_DIR` set to the AE 2026 folder (see
+  `AGENTS.md`) so the installed copy matches the repository.
+- The engine still lives in the panel file: library mode selects an API path
+  instead of a UI-free engine beside the UI. Acceptable while the export list
+  is stable; revisit if the AE tools move into one CEP panel.
