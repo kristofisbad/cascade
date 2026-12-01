@@ -42,11 +42,7 @@ never remove another run's lease):
 
 `node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
 
-Install into the AE 2026 panel folder (`install-ae-tool.mjs` defaults to AE
-2026, the working version — owner decision 2026-12-01; `AE_SCRIPTUI_DIR`
-still overrides):
-
-```bash
-AE_SCRIPTUI_DIR="/mnt/c/Program Files/Adobe/Adobe After Effects 2026/Support Files/Scripts/ScriptUI Panels" \
-  node .claude/skills/ae-extendscript-wsl/scripts/install-ae-tool.mjs Cascade.jsx
-```
+The `.githooks/post-commit` and `.githooks/post-merge` hooks install
+`Cascade.jsx` into the AE 2026 ScriptUI Panels folder on every commit to `main`
+and on pull (see `ae-install.json`); by hand:
+`node .claude/skills/ae-extendscript-wsl/scripts/sync-installed.mjs .`
