@@ -42,8 +42,9 @@ never remove another run's lease):
 
 `node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
 
-Install into the panel folder the user actually runs (`install-ae-tool.mjs`
-otherwise picks the newest AE, which is not writable and holds no user panels):
+Install into the AE 2026 panel folder (`install-ae-tool.mjs` defaults to AE
+2026, the working version — owner decision 2026-12-01; `AE_SCRIPTUI_DIR`
+still overrides):
 
 ```bash
 AE_SCRIPTUI_DIR="/mnt/c/Program Files/Adobe/Adobe After Effects 2026/Support Files/Scripts/ScriptUI Panels" \
