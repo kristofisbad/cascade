@@ -282,8 +282,8 @@ To verify in AE:
 Known issues:
 
 - After a self-test run, AE once warned "Undo group mismatch". The harnesses
-  nest Cascade's undo groups inside an outer one; dropping the outer group
-  should stop it. Not applied yet.
+  no longer open an outer undo group around Cascade's own (2026-12-07); watch
+  whether the warning comes back.
 - The installed panel in AE 2026 is from 2026-11-19 and predates the
   `CASCADE_LIBRARY` hook (`cf554d6`); its own behavior is unchanged.
   Reinstall it with `AE_SCRIPTUI_DIR` set to the AE 2026 folder (see

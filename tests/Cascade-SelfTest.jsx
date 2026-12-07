@@ -239,7 +239,8 @@
 
     // ---------- Tests ----------
 
-    app.beginUndoGroup(TEST_NAME);
+    // No outer undo group: Cascade opens its own, and nesting them made AE
+    // warn "Undo group mismatch" after a run.
     try {
         var scriptFile = new File(new File($.fileName).parent.parent.fullName + "/Cascade.jsx");
         assertTrue(scriptFile.exists, "Cascade.jsx was not found beside tests.");
@@ -852,7 +853,6 @@
         if (originalActiveItem) {
             try { originalActiveItem.openInViewer(); } catch (viewerError) {}
         }
-        try { app.endUndoGroup(); } catch (undoError) {}
     }
 
     var reportFile = new File(Folder.temp.fullName + "/Cascade-SelfTest-" + sessionId + ".txt");
