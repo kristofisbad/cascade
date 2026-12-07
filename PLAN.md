@@ -284,10 +284,6 @@ Known issues:
 - After a self-test run, AE once warned "Undo group mismatch". The harnesses
   no longer open an outer undo group around Cascade's own (2026-12-07); watch
   whether the warning comes back.
-- The installed panel in AE 2026 is from 2026-11-19 and predates the
-  `CASCADE_LIBRARY` hook (`cf554d6`); its own behavior is unchanged.
-  Reinstall it with `AE_SCRIPTUI_DIR` set to the AE 2026 folder (see
-  `AGENTS.md`) so the installed copy matches the repository.
 - The engine still lives in the panel file: library mode selects an API path
   instead of a UI-free engine beside the UI. Acceptable while the export list
   is stable; revisit if the AE tools move into one CEP panel.
