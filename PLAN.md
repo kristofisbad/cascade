@@ -214,7 +214,7 @@ mutation.
   leader, layers, count, wired, skipped, startAtLayout }`.
 - The panel's Create wraps `createRig` in the `Create Cascade` undo group and
   selects the controller. Update, Bake, and Remove are panel-only.
-- `after-effects/ae-motion-agent` pins this API (`cascade.create`, pinned to
+- `after-effects/motion-mcp` pins this API (`cascade.create`, pinned to
   commit `afaef47`) and calls `createRigCore` on 2–50 target layers. Keep the
   export names, `version`, and the signature stable, or change both
   repositories together.

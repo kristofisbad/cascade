@@ -30,7 +30,7 @@ canonical source.
   that hook in `applyPlan`.
 - Keep the `CASCADE_LIBRARY` export list, `version` (`9`), and
   `createRigCore(comp, layers, orderId, loopId)` (undo-free, restores the
-  selection) stable: `after-effects/ae-motion-agent` calls them.
+  selection) stable: `after-effects/motion-mcp` calls them.
 
 ## Checks
 
