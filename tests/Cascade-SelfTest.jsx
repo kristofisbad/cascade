@@ -11,7 +11,7 @@
 (function cascadeSelfTest() {
     var TEST_NAME = "Cascade Self-Test v9";
     var FIXTURE_PREFIX = "__Cascade_SelfTest_";
-    var EXPECTED_TESTS = 36;
+    var EXPECTED_TESTS = 37;
     var FPS = 25;
     var DELAY = 4 / FPS;
     var unattended = !!($.global.AE_SELFTEST && $.global.AE_SELFTEST.unattended);
@@ -144,6 +144,18 @@
         return property;
     }
 
+    // A checkbox only holds values. Ask for Hold explicitly; AE ignores or
+    // refuses it when the parameter already forces the interpolation.
+    function holdKeys(property, pairs) {
+        for (var i = 0; i < pairs.length; i++) property.setValueAtTime(pairs[i][0], pairs[i][1]);
+        for (i = 1; i <= property.numKeys; i++) {
+            try {
+                property.setInterpolationTypeAtKey(i, KeyframeInterpolationType.HOLD, KeyframeInterpolationType.HOLD);
+            } catch (interpolationError) {}
+        }
+        return property;
+    }
+
     function addEffect(layer, matchName, name) {
         var effect = layer.property("ADBE Effect Parade").addProperty(matchName);
         if (name) effect.name = name;
@@ -152,6 +164,17 @@
 
     function effectParam(layer, effectName, index) {
         return layer.property("ADBE Effect Parade").property(effectName).property(index);
+    }
+
+    // Built-in effects keep their checkbox parameters behind a display name
+    // and an unstable match name, so find the parameter by its name.
+    function effectParamNamed(layer, effectName, paramName) {
+        var effect = layer.property("ADBE Effect Parade").property(effectName);
+        assertTrue(effect, effectName + " is missing.");
+        for (var i = 1; i <= effect.numProperties; i++) {
+            if (effect.property(i).name === paramName) return effect.property(i);
+        }
+        throw new Error(effectName + " has no \"" + paramName + "\" parameter.");
     }
 
     // The leader plays an intro: everything ends at the layout over 0-1 s.
@@ -379,6 +402,48 @@
             assertNear(at(effectParam(card, "Check", 1), DELAY + 0.6), 1, 0.001, "Checkbox after its change");
             assertNear(at(effectParam(card, "Menu", 1), DELAY + 0.6), 2, 0.001, "Dropdown Menu");
             assertNear(at(contents(card).property("Trim Paths 1").property("ADBE Vector Trim End"), mid), 50, 0.1, "Trim Paths End");
+            assertNoExpressionErrors(comp);
+        });
+
+        // Cascade tells a checkbox from another one-dimensional parameter by
+        // its Hold-only keys. Built-in effects keep their checkboxes behind a
+        // display name, so this checks that the rule reaches them too.
+        test("Hold keys on checkboxes built into other effects are copied", function () {
+            var comp = makeFixture("Effect_Checkboxes");
+            var layers = addRow(comp, 1, "Card");
+            for (var i = 0; i < layers.length; i++) {
+                addEffect(layers[i], "ADBE Gaussian Blur 2", "Gaussian Blur");
+                addEffect(layers[i], "ADBE Drop Shadow", "Drop Shadow");
+            }
+            var leader = layers[0];
+            var card = layers[1];
+            animateIntro(leader);
+            var leaderEdgePixels = effectParamNamed(leader, "Gaussian Blur", "Repeat Edge Pixels");
+            var leaderShadowOnly = effectParamNamed(leader, "Drop Shadow", "Shadow Only");
+            assertTrue(leaderEdgePixels.propertyValueType === PropertyValueType.OneD,
+                "Repeat Edge Pixels is not one-dimensional but " + leaderEdgePixels.propertyValueType + ".");
+            assertTrue(leaderShadowOnly.propertyValueType === PropertyValueType.OneD,
+                "Shadow Only is not one-dimensional but " + leaderShadowOnly.propertyValueType + ".");
+            holdKeys(leaderEdgePixels, [[0, 0], [0.5, 1]]);
+            holdKeys(leaderShadowOnly, [[0, 0], [0.5, 1]]);
+            // The follower starts at 1, unlike the leader: an exact (Hold) copy
+            // still reads 0 then 1, an additive one would not.
+            effectParamNamed(card, "Gaussian Blur", "Repeat Edge Pixels").setValue(1);
+            effectParamNamed(card, "Drop Shadow", "Shadow Only").setValue(1);
+            var rig = create(comp, layers);
+            assertTrue(rig.skipped.length === 0, "Skipped: " + rig.skipped.join(" / "));
+            assertTrue(controlValue(rig, "Start at layout").value === 0,
+                "The intro was not detected as ending at the layout.");
+            var edgePixels = effectParamNamed(card, "Gaussian Blur", "Repeat Edge Pixels");
+            var shadowOnly = effectParamNamed(card, "Drop Shadow", "Shadow Only");
+            assertNear(at(edgePixels, DELAY + 0.4), 0, 0.001, "Repeat Edge Pixels before its change");
+            assertNear(at(edgePixels, DELAY + 0.6), 1, 0.001, "Repeat Edge Pixels after its change");
+            assertNear(at(shadowOnly, DELAY + 0.4), 0, 0.001, "Shadow Only before its change");
+            assertNear(at(shadowOnly, DELAY + 0.6), 1, 0.001, "Shadow Only after its change");
+            assertTrue(api.expressionOwnedBy(edgePixels.expression, rig.instanceId) &&
+                edgePixels.expression.indexOf("// hold") !== -1, "Repeat Edge Pixels is not copied as Hold.");
+            assertTrue(api.expressionOwnedBy(shadowOnly.expression, rig.instanceId) &&
+                shadowOnly.expression.indexOf("// hold") !== -1, "Shadow Only is not copied as Hold.");
             assertNoExpressionErrors(comp);
         });
 

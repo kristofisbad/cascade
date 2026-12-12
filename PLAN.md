@@ -268,13 +268,19 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 
 ### Open items
 
+Verified in AE 26.5.4 (2026-12-12):
+
+- The full self-test also passes with the project's expression engine set to
+  Legacy ExtendScript (36/36 then; the JavaScript engine is the default).
+- Hold keys on checkboxes built into other effects (Gaussian Blur's Repeat
+  Edge Pixels, Drop Shadow's Shadow Only) are copied as Hold (self-test case).
+- Speed (`tests/Cascade-Bench.jsx`, six wired properties per follower,
+  script-side evaluation inside the keyed span): about 3.7 ms per follower
+  per frame, linear: 10 followers 40 ms, 50 followers 175 ms, 100 followers
+  374 ms per frame.
+
 To verify in AE:
 
-- Whether the expressions also work in the Legacy ExtendScript engine
-  (verified only in the JavaScript engine).
-- Whether Hold-only keys reliably mark checkboxes built into other effects
-  (verified for the Checkbox Control).
-- Preview speed with many followers and many wired properties.
 - From real use: whether proportional Scale/Opacity and additive Position feel
   right in intros and outros, and how often layout-pose detection guesses
   wrong.

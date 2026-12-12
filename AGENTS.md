@@ -7,6 +7,8 @@ canonical source.
 - `tests/cascade_smoke.js`: Node structural and expression smoke test.
   `tests/Cascade-SelfTest.jsx`: comprehensive in-app test.
   `tests/Cascade-Order-SelfTest.jsx`: focused in-app order test.
+  `tests/Cascade-Bench.jsx`: expression timing for 10, 50, and 100 followers,
+  run through `run-ae-selftest.mjs --timeout 600` like a self-test.
 - `README.md` is concise user documentation; `PLAN.md` records the product
   contract and acceptance criteria.
 
@@ -35,7 +37,7 @@ canonical source.
 ## Checks
 
 Checks follow the `Plain JSX tool loop` in the shared `ae-extendscript-wsl`
-skill. Syntax-check a `.js` copy of all three JSX files after every change,
+skill. Syntax-check a `.js` copy of all four JSX files after every change,
 along with `node tests/cascade_smoke.js`. Host verification runs both
 self-tests (the runner exits 3 while another run holds the session lease: wait,
 never remove another run's lease):
