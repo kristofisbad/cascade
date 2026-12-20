@@ -608,6 +608,30 @@ assert.strictEqual(typeof lib.findController, "function");
 assert.strictEqual(typeof lib.findControllers, "function");
 assert.strictEqual(typeof lib.findRigMembers, "function");
 assert.strictEqual(typeof lib.parseRigLine, "function");
+
+// withUndoGroup shares one depth on $.global, so a group nested inside another
+// tool's group (or a Motion MCP batch) never reaches AE, and a throw restores it.
+(function () {
+    var match = source.match(/    function withUndoGroup\(name, callback\) \{[\s\S]*?\n    \}\n/);
+    assert(match, "withUndoGroup is defined");
+    var calls = { begin: 0, end: 0 };
+    var dollar = { global: {} };
+    var withUndoGroup = new Function("$", "app", match[0] + "return withUndoGroup;")(dollar, {
+        beginUndoGroup: function () { calls.begin++; },
+        endUndoGroup: function () { calls.end++; }
+    });
+    withUndoGroup("outer", function () {
+        withUndoGroup("inner", function () {});
+        try { withUndoGroup("inner", function () { throw new Error("boom"); }); } catch (error) {}
+    });
+    assert.deepStrictEqual(calls, { begin: 1, end: 1 }, "only the outermost undo group reaches AE");
+    assert.strictEqual(dollar.global.__aeUndoDepth, 0, "the shared undo depth returns to 0");
+    try { withUndoGroup("x", function () { throw new Error("boom"); }); } catch (error) {}
+    assert.deepStrictEqual(calls, { begin: 2, end: 2 }, "a throwing action still closes its group");
+    dollar.global.__aeUndoDepth = 1;
+    withUndoGroup("x", function () {});
+    assert.deepStrictEqual(calls, { begin: 2, end: 2 }, "an outer group held elsewhere is respected");
+}());
 assert.strictEqual(typeof lib.layerRigId, "function");
 assert.strictEqual(typeof lib.expressionOwnedBy, "function");
 
