@@ -103,7 +103,8 @@ together. `Random` always uses Off.
 steps between the first and last layer move. It works with and without Grid.
 
 The distance and ease formulas follow anime.js's `stagger` (MIT, © 2025 Julian
-Garnier, credited in the source); the grid detection is Cascade's own.
+Garnier, credited in the source); the grid detection is Cascade's own,
+copied into StaggerIt in `essentials`: fix both when one changes.
 
 ### Timing
 
@@ -284,6 +285,10 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
   rollback, Bake, Remove, and the panel at two widths.
 - `tests/Cascade-Order-SelfTest.jsx` covers every From order and its timing,
   Grid, and Gaps.
+- Both expression engines are supported: the self-test also passes with the
+  project set to Legacy ExtendScript (last run that way 2026-12-12).
+- Speed (`tests/Cascade-Bench.jsx`, six wired properties per follower): about
+  3.7 ms per follower per frame, linear up to 100 followers.
 - Still manual: that each action is one undo step (a script cannot trigger
   Undo), and real mouse clicks in a docked panel.
 
@@ -306,17 +311,6 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 - The panel fits a narrow docked panel and a wide floating one.
 
 ### Open items
-
-Verified in AE 26.5.4 (2026-12-12):
-
-- The full self-test also passes with the project's expression engine set to
-  Legacy ExtendScript (36/36 then; the JavaScript engine is the default).
-- Hold keys on checkboxes built into other effects (Gaussian Blur's Repeat
-  Edge Pixels, Drop Shadow's Shadow Only) are copied as Hold (self-test case).
-- Speed (`tests/Cascade-Bench.jsx`, six wired properties per follower,
-  script-side evaluation inside the keyed span): about 3.7 ms per follower
-  per frame, linear: 10 followers 40 ms, 50 followers 175 ms, 100 followers
-  374 ms per frame.
 
 To verify in AE:
 
