@@ -42,6 +42,23 @@
         { id: "seq", label: "Seq" }
     ];
 
+    // Off gives every layer its own step. The others step by distance in the
+    // rows and columns the layers sit in.
+    var GRID_DEFS = [
+        { id: "off", label: "Off" },
+        { id: "on", label: "On" },
+        { id: "x", label: "X only" },
+        { id: "y", label: "Y only" }
+    ];
+
+    // How the delay between neighbours changes from the first to the last.
+    var GAP_DEFS = [
+        { id: "even", label: "Even" },
+        { id: "grow", label: "Growing" },
+        { id: "shrink", label: "Shrinking" },
+        { id: "ends", label: "Tight ends" }
+    ];
+
     var CONTROLLER_EFFECTS = [
         { name: DELAY_NAME, matchName: "ADBE Slider Control" },
         { name: LEADER_NAME, matchName: "ADBE Layer Control" },
@@ -201,6 +218,8 @@
         var line = RIG_LINE_PREFIX + "id=" + data.id + ";role=" + data.role + ";";
         if (data.order !== undefined) line += "order=" + data.order + ";";
         if (data.loop !== undefined) line += "loop=" + data.loop + ";";
+        if (data.grid && data.grid !== "off") line += "grid=" + data.grid + ";";
+        if (data.gaps && data.gaps !== "even") line += "gaps=" + data.gaps + ";";
         if (data.wired !== undefined) line += "wired=" + data.wired + ";";
         if (data.step !== undefined) line += "step=" + data.step + ";";
         if (data.link) line += "link=" + data.link + ";";
@@ -1051,6 +1070,267 @@
         return steps;
     }
 
+    // ========== GRID AND GAPS ==========
+    // Distance from a start, one-axis distance, and easing the steps against
+    // the largest one follow anime.js's stagger (MIT, Copyright (c) 2025
+    // Julian Garnier). Finding the rows and columns is Cascade's own.
+
+    function roundedStep(value) {
+        return Math.round(value * 10000) / 10000;
+    }
+
+    function median(values) {
+        if (values.length === 0) return 0;
+        var sorted = copyArray(values);
+        sorted.sort(function (first, second) { return first - second; });
+        return sorted[Math.floor(sorted.length / 2)];
+    }
+
+    // Values closer together than tolerance share one line (row or column).
+    function gridLines(values, tolerance) {
+        var order = [];
+        for (var i = 0; i < values.length; i++) order.push(i);
+        order.sort(function (first, second) { return values[first] - values[second] || first - second; });
+        var lines = { of: [], centers: [] };
+        var sum = 0;
+        var count = 0;
+        for (i = 0; i < order.length; i++) {
+            if (i === 0 || values[order[i]] - values[order[i - 1]] > tolerance) {
+                sum = 0;
+                count = 0;
+                lines.centers.push(0);
+            }
+            sum += values[order[i]];
+            count++;
+            lines.of[order[i]] = lines.centers.length - 1;
+            lines.centers[lines.centers.length - 1] = sum / count;
+        }
+        return lines;
+    }
+
+    // Reads neighbours along each crossing line: which adjacent lines really
+    // sit side by side, and the usual gap between neighbours.
+    function gridNeighbours(lines, crossing) {
+        var order = [];
+        for (var i = 0; i < lines.of.length; i++) order.push(i);
+        order.sort(function (first, second) {
+            return crossing.of[first] - crossing.of[second] || lines.of[first] - lines.of[second];
+        });
+        var gaps = [];
+        var touching = [];
+        var touchingCount = 0;
+        for (i = 1; i < order.length; i++) {
+            var from = lines.of[order[i - 1]];
+            var to = lines.of[order[i]];
+            if (crossing.of[order[i]] !== crossing.of[order[i - 1]] || from === to) continue;
+            gaps.push(lines.centers[to] - lines.centers[from]);
+            if (to === from + 1 && !touching[from]) {
+                touching[from] = true;
+                touchingCount++;
+            }
+        }
+        var pairs = lines.centers.length - 1;
+        return { touching: touching, share: pairs > 0 ? touchingCount / pairs : 1, pitch: median(gaps) };
+    }
+
+    // One line is one cell. Lines of a row that is shifted sideways fall
+    // between the others, so they get their real fraction of a cell.
+    function gridPositions(lines, neighbours, whole) {
+        var positions = [0];
+        for (var i = 1; i < lines.centers.length; i++) {
+            var step = 1;
+            if (!whole && !neighbours.touching[i - 1] && neighbours.pitch > 0) {
+                step = Math.min(1, (lines.centers[i] - lines.centers[i - 1]) / neighbours.pitch);
+            }
+            positions.push(positions[i - 1] + step);
+        }
+        return positions;
+    }
+
+    // Finds the rows and columns of [x, y] points. Returns every point's cell
+    // position in x and y (one cell apart = 1), and the line counts.
+    function detectGrid(points) {
+        var nearest = [];
+        var xs = [];
+        var ys = [];
+        for (var i = 0; i < points.length; i++) {
+            xs.push(points[i][0]);
+            ys.push(points[i][1]);
+            var best = Infinity;
+            for (var j = 0; j < points.length; j++) {
+                var dx = points[i][0] - points[j][0];
+                var dy = points[i][1] - points[j][1];
+                var distance = dx * dx + dy * dy;
+                if (distance > 0.0001 && distance < best) best = distance;
+            }
+            if (best < Infinity) nearest.push(best);
+        }
+        // A quarter of the usual spacing forgives hand-placed layers.
+        var tolerance = Math.max(0.01, Math.sqrt(median(nearest)) / 4);
+        var columns = gridLines(xs, tolerance);
+        var rows = gridLines(ys, tolerance);
+        var alongX = gridNeighbours(columns, rows);
+        var alongY = gridNeighbours(rows, columns);
+        var rowsLead = alongX.share === alongY.share ?
+            rows.centers.length <= columns.centers.length : alongY.share > alongX.share;
+        var columnAt = gridPositions(columns, alongX, !rowsLead);
+        var rowAt = gridPositions(rows, alongY, rowsLead);
+        var grid = { x: [], y: [], columns: columns.centers.length, rows: rows.centers.length, cells: 0 };
+        var seen = {};
+        for (i = 0; i < points.length; i++) {
+            grid.x.push(columnAt[columns.of[i]]);
+            grid.y.push(rowAt[rows.of[i]]);
+            var cell = columns.of[i] + "/" + rows.of[i];
+            if (!seen[cell]) {
+                seen[cell] = true;
+                grid.cells++;
+            }
+        }
+        return grid;
+    }
+
+    // The clearest grid keeps the most layers apart on the fewest lines.
+    function clearestGrid(pointSets) {
+        var best = null;
+        for (var i = 0; i < pointSets.length; i++) {
+            var grid = detectGrid(pointSets[i]);
+            if (!best || grid.cells > best.cells ||
+                    (grid.cells === best.cells && grid.columns + grid.rows < best.columns + best.rows)) {
+                best = grid;
+            }
+        }
+        return best;
+    }
+
+    // Left, Right, Top, and Bottom already name their axis. axis limits
+    // Center, Edges, and Leader to columns ("x") or rows ("y").
+    function gridSteps(grid, orderId, axis, leaderIndex) {
+        var steps = [];
+        var i;
+        var x = valueBounds(grid.x);
+        var y = valueBounds(grid.y);
+        var fromX = orderId === "leader" ? grid.x[leaderIndex] : (x[0] + x[1]) / 2;
+        var fromY = orderId === "leader" ? grid.y[leaderIndex] : (y[0] + y[1]) / 2;
+        for (i = 0; i < grid.x.length; i++) {
+            var step;
+            if (orderId === "left") step = grid.x[i];
+            else if (orderId === "right") step = -grid.x[i];
+            else if (orderId === "top") step = grid.y[i];
+            else if (orderId === "bottom") step = -grid.y[i];
+            else {
+                var dx = axis === "y" ? 0 : grid.x[i] - fromX;
+                var dy = axis === "x" ? 0 : grid.y[i] - fromY;
+                step = Math.sqrt(dx * dx + dy * dy);
+                if (orderId === "edges") step = -step;
+            }
+            steps.push(step);
+        }
+        var first = valueBounds(steps)[0];
+        for (i = 0; i < steps.length; i++) steps[i] = roundedStep(steps[i] - first);
+        return steps;
+    }
+
+    function valueBounds(values) {
+        var bounds = [values[0], values[0]];
+        for (var i = 1; i < values.length; i++) {
+            bounds[0] = Math.min(bounds[0], values[i]);
+            bounds[1] = Math.max(bounds[1], values[i]);
+        }
+        return bounds;
+    }
+
+    // The first and last step keep their time; only the steps between move.
+    function easeSteps(steps, gapsId) {
+        var last = valueBounds(steps)[1];
+        if (gapsId === "even" || !(last > 0)) return steps;
+        var eased = [];
+        for (var i = 0; i < steps.length; i++) {
+            var t = steps[i] / last;
+            if (gapsId === "grow") t = t * t;
+            else if (gapsId === "shrink") t = 1 - (1 - t) * (1 - t);
+            else t = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+            eased.push(roundedStep(t * last));
+        }
+        return eased;
+    }
+
+    // This rig's own expressions are left out, so Update sees the layout and
+    // not a frame of the running animation.
+    function layoutValue(layer, matchName, time, instanceId) {
+        var property = transformGroup(layer).property(matchName);
+        return property.valueAtTime(time, expressionOwnedBy(property.expression, instanceId));
+    }
+
+    function layoutPosition(layer, time, instanceId) {
+        var position = transformGroup(layer).property("ADBE Position");
+        if (position.isSeparationLeader && position.dimensionsSeparated) {
+            return [
+                layoutValue(layer, "ADBE Position_0", time, instanceId),
+                layoutValue(layer, "ADBE Position_1", time, instanceId)
+            ];
+        }
+        return layoutValue(layer, "ADBE Position", time, instanceId);
+    }
+
+    // The layer's anchor (or the center of its content) in root's space, or
+    // in comp space without root. X and Y only: a tilted 3D parent does not
+    // bend the grid it holds.
+    function layoutPoint(layer, useContent, time, root, instanceId) {
+        var point = layoutPosition(layer, time, instanceId);
+        point = [point[0], point[1]];
+        if (useContent) {
+            try {
+                var rect = layer.sourceRectAtTime(time, layer.matchName === "ADBE Vector Layer");
+                var center = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+                if (finitePoint(center)) point = pointThroughLayer(layer, center, time, instanceId);
+            } catch (rectError) {}
+        }
+        var parent = layer.parent;
+        while (parent && !(root && sameLayer(parent, root))) {
+            point = pointThroughLayer(parent, point, time, instanceId);
+            parent = parent.parent;
+        }
+        return point;
+    }
+
+    function pointThroughLayer(layer, point, time, instanceId) {
+        var position = layoutPosition(layer, time, instanceId);
+        var anchor = layoutValue(layer, "ADBE Anchor Point", time, instanceId);
+        var scale = layoutValue(layer, "ADBE Scale", time, instanceId);
+        var angle = layoutValue(layer, "ADBE Rotate Z", time, instanceId) * Math.PI / 180;
+        var x = (point[0] - anchor[0]) * scale[0] / 100;
+        var y = (point[1] - anchor[1]) * scale[1] / 100;
+        return [
+            position[0] + x * Math.cos(angle) - y * Math.sin(angle),
+            position[1] + x * Math.sin(angle) + y * Math.cos(angle)
+        ];
+    }
+
+    function sharedParent(layers) {
+        var parent = layers[0].parent;
+        for (var i = 1; i < layers.length; i++) {
+            if (!parent || !layers[i].parent || !sameLayer(parent, layers[i].parent)) return null;
+        }
+        return parent || null;
+    }
+
+    // times holds the layout time first, then the other end of the leader's
+    // animation in case the layout pose was guessed wrong.
+    function layoutGrid(layers, times, instanceId) {
+        var root = sharedParent(layers);
+        var pointSets = [];
+        for (var t = 0; t < times.length; t++) {
+            for (var content = 1; content >= 0; content--) {
+                var points = [];
+                for (var i = 0; i < layers.length; i++) {
+                    points.push(layoutPoint(layers[i], content === 1, times[t], root, instanceId));
+                }
+                pointSets.push(points);
+            }
+        }
+        return clearestGrid(pointSets);
+    }
+
     // ========== RIG DISCOVERY ==========
 
     function layerRigId(layer) {
@@ -1392,7 +1672,10 @@
 
     // Planning reads the project only. It returns everything apply needs:
     // the wired sources, each layer's targets and step, and the layout pose.
-    function planRig(comp, leader, layers, orderId, loopId, preserved, instanceId, scan) {
+    function planRig(comp, leader, layers, orderId, loopId, preserved, instanceId, scan, spread) {
+        spread = spread || {};
+        var gridId = spread.grid || "off";
+        var gapsId = spread.gaps || "even";
         if (!scan) scan = scanLeader(leader, instanceId);
         if (scan.sources.length === 0) {
             if (scan.keyed > 0) throw refusal("No supported properties.", scan.skipped.join("\n"));
@@ -1400,7 +1683,6 @@
         }
         var sources = scan.sources;
         var skipped = copyArray(scan.skipped);
-        var steps = assignSteps(comp, layers, orderId, leader, preserved);
         var leaderIndex = layerInList(layers, leader);
         var entries = [];
         var followerTargets = 0;
@@ -1414,12 +1696,28 @@
                 skipped = skipped.concat(matched.skipped);
                 followerTargets += targets.length;
             }
-            entries.push({ layer: layers[i], step: steps[i], targets: targets });
+            entries.push({ layer: layers[i], step: 0, targets: targets });
         }
         if (followerTargets === 0) {
             throw refusal("No supported properties.", "No other layer has a matching property.\n" + skipped.join("\n"));
         }
         var range = sourceRange(leader, sources);
+        var startAtLayout = detectStartAtLayout(comp, leader, sources, entries, range);
+        var grid = null;
+        var steps;
+        if (gridId === "off" || orderId === "random") {
+            steps = assignSteps(comp, layers, orderId, leader, preserved);
+        } else {
+            grid = layoutGrid(layers, startAtLayout ? range : [range[1], range[0]], instanceId);
+            steps = gridSteps(grid, orderId, gridId, leaderIndex);
+        }
+        steps = easeSteps(steps, gapsId);
+        var maxStep = valueBounds(steps)[1];
+        if (!(maxStep > 0)) {
+            throw refusal("Nothing to stagger.", "On this grid every layer is equally far from the start. " +
+                "Choose another From or Grid.");
+        }
+        for (i = 0; i < entries.length; i++) entries[i].step = steps[i];
         for (i = 0; i < sources.length; i++) {
             if (sources[i].foreignExpression) {
                 skipped.push(leader.name + SEPARATOR + sources[i].label +
@@ -1429,14 +1727,17 @@
         return {
             leader: leader,
             leaderStep: steps[leaderIndex],
-            maxStep: layers.length - 1,
+            maxStep: maxStep,
             sources: sources,
             entries: entries,
             skipped: skipped,
             range: range,
-            startAtLayout: detectStartAtLayout(comp, leader, sources, entries, range),
+            startAtLayout: startAtLayout,
             orderId: orderId,
-            loopId: loopId
+            loopId: loopId,
+            gridId: gridId,
+            gapsId: gapsId,
+            grid: grid
         };
     }
 
@@ -1555,6 +1856,8 @@
                 role: "controller",
                 order: plan.orderId,
                 loop: plan.loopId,
+                grid: plan.gridId,
+                gaps: plan.gapsId,
                 wired: plan.sources.length
             }), journal);
             // The self-test forces a failure here to prove full rollback.
@@ -1590,15 +1893,22 @@
         } catch (error) {}
     }
 
-    function createRigWithMode(comp, layers, orderId, loopId, useUndoGroup, preserveSelection) {
+    // spread is optional: { grid: GRID_DEFS id, gaps: GAP_DEFS id }.
+    function validateSpread(spread) {
+        if (spread && spread.grid) validateDefId(GRID_DEFS, spread.grid, "grid");
+        if (spread && spread.gaps) validateDefId(GAP_DEFS, spread.gaps, "gap");
+    }
+
+    function createRigWithMode(comp, layers, orderId, loopId, useUndoGroup, preserveSelection, spread) {
         validateDefId(ORDER_DEFS, orderId, "order");
         validateDefId(LOOP_DEFS, loopId, "loop");
+        validateSpread(spread);
         if (!layers || layers.length < 2) throw refusal("Select 2+ layers.");
         layers = copyArray(layers);
         validateNewLayers(layers);
         var chosen = chooseLeader(layers);
         var instanceId = newInstanceId(comp);
-        var plan = planRig(comp, chosen.layer, layers, orderId, loopId, null, instanceId, chosen.scan);
+        var plan = planRig(comp, chosen.layer, layers, orderId, loopId, null, instanceId, chosen.scan, spread);
         var applied = useUndoGroup ?
             applyPlan(comp, plan, instanceId, null, "Create Cascade") :
             applyPlanCore(comp, plan, instanceId, null, "Create Cascade", preserveSelection);
@@ -1610,23 +1920,26 @@
             count: layers.length,
             wired: plan.sources.length,
             skipped: applied.skipped,
-            startAtLayout: plan.startAtLayout
+            startAtLayout: plan.startAtLayout,
+            grid: plan.grid
         };
     }
 
-    function createRigCore(comp, layers, orderId, loopId) {
-        return createRigWithMode(comp, layers, orderId, loopId, false, true);
+    function createRigCore(comp, layers, orderId, loopId, spread) {
+        return createRigWithMode(comp, layers, orderId, loopId, false, true, spread);
     }
 
-    function createRig(comp, layers, orderId, loopId) {
-        return createRigWithMode(comp, layers, orderId, loopId, true, false);
+    function createRig(comp, layers, orderId, loopId, spread) {
+        return createRigWithMode(comp, layers, orderId, loopId, true, false, spread);
     }
 
-    // Update rescans the leader, rewires, applies From and Loop, re-detects
-    // the layout pose, and adds the extra layers.
-    function updateRig(comp, instanceId, orderId, loopId, extraLayers) {
+    // Update rescans the leader, rewires, applies the panel's choices,
+    // re-detects the layout pose, and adds the extra layers. Without spread
+    // the rig keeps its stored Grid and Gaps.
+    function updateRig(comp, instanceId, orderId, loopId, extraLayers, spread) {
         validateDefId(ORDER_DEFS, orderId, "order");
         validateDefId(LOOP_DEFS, loopId, "loop");
+        validateSpread(spread);
         var rig = validateRig(comp, instanceId, false);
         var members = copyArray(rig.members);
         var extras = extraLayers ? copyArray(extraLayers) : [];
@@ -1648,7 +1961,8 @@
                 if (data && data.step !== undefined) preserved[String(members[i].index)] = Number(data.step);
             }
         }
-        var plan = planRig(comp, rig.leader, layers, orderId, loopId, preserved, instanceId, null);
+        var plan = planRig(comp, rig.leader, layers, orderId, loopId, preserved, instanceId, null,
+            spread || { grid: controllerData.grid, gaps: controllerData.gaps });
         var applied = applyPlan(comp, plan, instanceId, rig.controller, "Update Cascade");
         return {
             controller: applied.controller,
@@ -1656,7 +1970,8 @@
             count: layers.length,
             wired: plan.sources.length,
             skipped: applied.skipped,
-            startAtLayout: plan.startAtLayout
+            startAtLayout: plan.startAtLayout,
+            grid: plan.grid
         };
     }
 
@@ -2088,6 +2403,12 @@
 
         var orderDropdown = addChoiceRow("From", ORDER_DEFS, defIndex(ORDER_DEFS, "center"),
             "Where the motion starts. Leader spreads outward from the leader layer.");
+        var gridDropdown = addChoiceRow("Grid", GRID_DEFS, defIndex(GRID_DEFS, "off"),
+            "Off: one layer after another. On: layers in rows and columns start by their distance from From. " +
+            "X only and Y only count just columns or just rows, for Center, Edges, and Leader. Random ignores it.");
+        var gapsDropdown = addChoiceRow("Gaps", GAP_DEFS, defIndex(GAP_DEFS, "even"),
+            "The delay between neighbours. Growing starts tight and opens up, Shrinking does the reverse, " +
+            "Tight ends is tight at both ends. The first and last layer keep their timing.");
         var loopDropdown = addChoiceRow("Loop", LOOP_DEFS, defIndex(LOOP_DEFS, "off"),
             "Off plays once. Wave repeats each layer. Seq repeats the whole sequence.");
 
@@ -2156,6 +2477,8 @@
             if (!data) return;
             if (defIndex(ORDER_DEFS, data.order) !== -1) orderDropdown.selection = defIndex(ORDER_DEFS, data.order);
             if (defIndex(LOOP_DEFS, data.loop) !== -1) loopDropdown.selection = defIndex(LOOP_DEFS, data.loop);
+            gridDropdown.selection = Math.max(0, defIndex(GRID_DEFS, data.grid));
+            gapsDropdown.selection = Math.max(0, defIndex(GAP_DEFS, data.gaps));
         }
 
         function refreshStatus(comp, context) {
@@ -2237,21 +2560,31 @@
                 }
                 var orderId = selectedId(orderDropdown, ORDER_DEFS);
                 var loopId = selectedId(loopDropdown, LOOP_DEFS);
+                var spread = {
+                    grid: selectedId(gridDropdown, GRID_DEFS),
+                    gaps: selectedId(gapsDropdown, GAP_DEFS)
+                };
                 var result;
                 var verb;
                 if (context.mode === "rig") {
-                    result = updateRig(comp, context.instanceId, orderId, loopId, context.extras);
+                    result = updateRig(comp, context.instanceId, orderId, loopId, context.extras, spread);
                     verb = " updated.";
                 } else if (context.mode === "new") {
-                    result = createRig(comp, context.layers, orderId, loopId);
+                    result = createRig(comp, context.layers, orderId, loopId, spread);
                     verb = " created.";
                 } else if (context.mode === "old") {
                     throw refusal("Old Cascade found.");
                 } else {
                     throw refusal("Select one Cascade.");
                 }
-                finish(leaderLine(result.leader), countText(result.count, "layer") + verb + skippedText(result.skipped),
-                    result.skipped.length > 0 ? "Skipped:\n" + result.skipped.join("\n") : "");
+                var counts = countText(result.count, "layer") + verb + skippedText(result.skipped);
+                var details = [];
+                if (result.grid) {
+                    details.push(leaderLine(result.leader), counts, "Grid: " +
+                        countText(result.grid.columns, "column") + ", " + countText(result.grid.rows, "row") + ".");
+                }
+                if (result.skipped.length > 0) details.push("Skipped:\n" + result.skipped.join("\n"));
+                finish(leaderLine(result.leader), counts, details.join("\n"));
             } catch (error) {
                 reportError(error);
             }
@@ -2297,7 +2630,7 @@
             }
         };
 
-        orderDropdown.onChange = loopDropdown.onChange = function () {
+        orderDropdown.onChange = gridDropdown.onChange = gapsDropdown.onChange = loopDropdown.onChange = function () {
             lastContextSignature = "";
             refreshUI(true, true);
         };
@@ -2311,6 +2644,8 @@
 
         return {
             orderDropdown: orderDropdown,
+            gridDropdown: gridDropdown,
+            gapsDropdown: gapsDropdown,
             loopDropdown: loopDropdown,
             actionButton: actionButton,
             bakeButton: bakeButton,
@@ -2368,7 +2703,7 @@
             thisObj : new Window("palette", PANEL_NAME, undefined, { resizeable: true });
         buildPanel(win);
         if (win instanceof Window) {
-            win.minimumSize = [180, 200];
+            win.minimumSize = [180, 250];
             win.layout.layout(true);
             win.layout.resize();
             win.center();

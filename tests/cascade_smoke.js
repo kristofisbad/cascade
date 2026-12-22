@@ -182,6 +182,7 @@ var api = new Function("PropertyType", "PropertyValueType", "KeyframeInterpolati
     "scanLeader: scanLeader, matchFollower: matchFollower, planRig: planRig," +
     "buildFollowerExpression: buildFollowerExpression, buildLeaderExpression: buildLeaderExpression," +
     "targetExpression: targetExpression, sortPointEntries: sortPointEntries, assignSteps: assignSteps," +
+    "detectGrid: detectGrid, clearestGrid: clearestGrid, gridSteps: gridSteps, easeSteps: easeSteps," +
     "parseRigLine: parseRigLine, buildRigLine: buildRigLine, stripRigLine: stripRigLine," +
     "expressionOwnedBy: expressionOwnedBy, expressionIsHold: expressionIsHold," +
     "isOldCascadeExpression: isOldCascadeExpression, isOldRigComment: isOldRigComment," +
@@ -528,12 +529,83 @@ preserved[String(followerB.index)] = 1;
 var keptSteps = api.assignSteps(comp, orderLayers, "random", leader, preserved);
 assert.deepStrictEqual(keptSteps, [2, 0, 1, 3], "Random keeps its steps and adds new layers last");
 
+// ---------- Grid and Gaps ----------
+
+function near(actual, expected, message) {
+    assert.strictEqual(actual.length, expected.length, message);
+    for (var n = 0; n < actual.length; n++) {
+        assert(Math.abs(actual[n] - expected[n]) < 0.0002, message + ": got " + actual.join(", "));
+    }
+}
+function gridPoints(columns, rows, pitchX, pitchY) {
+    var points = [];
+    for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < columns; c++) points.push([100 + c * pitchX, 100 + r * pitchY]);
+    }
+    return points;
+}
+
+// 3 x 3 with wide cells: a cell counts 1 in both directions.
+var square = api.detectGrid(gridPoints(3, 3, 300, 100));
+assert.deepStrictEqual([square.columns, square.rows, square.cells], [3, 3, 9]);
+near(api.gridSteps(square, "left", "on", 0), [0, 1, 2, 0, 1, 2, 0, 1, 2], "left steps by column");
+near(api.gridSteps(square, "right", "on", 0), [2, 1, 0, 2, 1, 0, 2, 1, 0], "right steps by column");
+near(api.gridSteps(square, "top", "on", 0), [0, 0, 0, 1, 1, 1, 2, 2, 2], "top steps by row");
+near(api.gridSteps(square, "bottom", "x", 0), [2, 2, 2, 1, 1, 1, 0, 0, 0], "bottom keeps its own axis");
+var d = Math.SQRT2;
+near(api.gridSteps(square, "center", "on", 0), [d, 1, d, 1, 0, 1, d, 1, d], "center rings");
+near(api.gridSteps(square, "edges", "on", 0), [0, d - 1, 0, d - 1, d, d - 1, 0, d - 1, 0], "edges reverse center");
+near(api.gridSteps(square, "center", "x", 0), [1, 0, 1, 1, 0, 1, 1, 0, 1], "center by column");
+near(api.gridSteps(square, "center", "y", 0), [1, 1, 1, 0, 0, 0, 1, 1, 1], "center by row");
+near(api.gridSteps(square, "leader", "on", 0),
+    [0, 1, 2, 1, d, Math.sqrt(5), 2, Math.sqrt(5), 2 * d], "leader spreads from its own cell");
+near(api.gridSteps(square, "leader", "x", 8), [2, 1, 0, 2, 1, 0, 2, 1, 0], "leader by column");
+
+// Hand-placed layers, a short last row, and a missing cell.
+var loose = gridPoints(4, 3, 120, 120).slice(0, 10);
+for (var lp = 0; lp < loose.length; lp++) loose[lp] = [loose[lp][0] + (lp % 3) * 6, loose[lp][1] - (lp % 2) * 9];
+var looseGrid = api.detectGrid(loose);
+assert.deepStrictEqual([looseGrid.columns, looseGrid.rows], [4, 3], "small offsets stay on their lines");
+near(looseGrid.x, [0, 1, 2, 3, 0, 1, 2, 3, 0, 1], "loose columns");
+near(looseGrid.y, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2], "loose rows");
+
+// A centered shorter row sits half a cell in, whatever the cell's shape.
+var centered = gridPoints(4, 1, 300, 100).concat([[250, 200], [550, 200], [850, 200]]).concat(gridPoints(4, 1, 300, 100));
+for (var cr = 7; cr < 11; cr++) centered[cr] = [centered[cr][0], 300];
+var centeredGrid = api.detectGrid(centered);
+near(centeredGrid.x, [0, 1, 2, 3, 0.5, 1.5, 2.5, 0, 1, 2, 3], "offset row keeps half cells");
+near(centeredGrid.y, [0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2], "offset rows still count one each");
+
+// Overlapping rows, one line, equal positions, and one or two layers.
+near(api.detectGrid([[0, 5], [20, 5], [40, 5], [60, 5]]).x, [0, 1, 2, 3], "tightly overlapping row");
+var stacked = api.detectGrid([[0, 0], [0, 0], [100, 0], [100, 0]]);
+near(api.gridSteps(stacked, "left", "on", 0), [0, 0, 1, 1], "equal positions share a step");
+near(api.gridSteps(api.detectGrid([[7, 7], [7, 7], [7, 7]]), "center", "on", 0), [0, 0, 0], "one spot has no steps");
+near(api.gridSteps(api.detectGrid([[7, 7]]), "left", "on", 0), [0], "one layer");
+near(api.gridSteps(api.detectGrid([[500, 20], [100, 24]]), "left", "on", 0), [1, 0], "two layers");
+
+// The clearest pose wins, so a leader out of place does not add lines.
+var away = gridPoints(3, 2, 100, 100);
+away[0] = [100, 400];
+assert.strictEqual(api.clearestGrid([away, gridPoints(3, 2, 100, 100)]).rows, 2);
+assert.strictEqual(api.clearestGrid([gridPoints(3, 2, 0, 0), gridPoints(3, 2, 100, 100)]).cells, 6);
+
+near(api.easeSteps([0, 1, 2, 3, 4], "even"), [0, 1, 2, 3, 4], "even gaps change nothing");
+near(api.easeSteps([0, 1, 2, 3, 4], "grow"), [0, 0.25, 1, 2.25, 4], "growing gaps");
+near(api.easeSteps([4, 3, 2, 1, 0], "shrink"), [4, 3.75, 3, 1.75, 0], "shrinking gaps");
+near(api.easeSteps([0, 1, 2, 3, 4], "ends"), [0, 0.5, 2, 3.5, 4], "tight ends");
+near(api.easeSteps([0, 1], "grow"), [0, 1], "two layers keep their delay");
+near(api.easeSteps([0, 0], "grow"), [0, 0], "no spread stays put");
+
 // ---------- Ownership ----------
 
 var rigLine = api.buildRigLine({ id: "rig_1", role: "member", step: 2, link: "Cascade Link 2" });
 var parsed = api.parseRigLine("User note\n" + rigLine);
 assert.strictEqual(rigLine.indexOf("CascadeRig:v9;"), 0);
 assert.strictEqual(parsed.id, "rig_1");
+assert.strictEqual(api.buildRigLine({ id: "a", role: "controller", order: "left", loop: "off", grid: "off", gaps: "even", wired: 1 }),
+    "CascadeRig:v9;id=a;role=controller;order=left;loop=off;wired=1;", "the defaults leave the rig line as it was");
+assert.strictEqual(api.parseRigLine(api.buildRigLine({ id: "a", role: "controller", grid: "x", gaps: "ends" })).gaps, "ends");
 assert.strictEqual(parsed.step, "2");
 assert.strictEqual(parsed.link, "Cascade Link 2");
 assert.strictEqual(api.stripRigLine("User note\n" + rigLine), "User note");
@@ -782,5 +854,34 @@ assert.strictEqual(rbFollower.property("ADBE Transform Group").property("ADBE Po
     "rollback clears follower expressions");
 assert.strictEqual(rbFollower.comment, "", "rollback restores follower comment");
 assert.deepStrictEqual(rbComp.selectedLayers, [rbFollower], "rollback preserves layer selection");
+
+// Grid and Gaps through createRigCore: the leader slides in from below, so
+// only its layout pose is on the grid.
+function gridRig(orderId, loopId, spread) {
+    var layers = [];
+    var points = gridPoints(3, 2, 200, 100);
+    for (var i = 0; i < points.length; i++) {
+        layers.push(makeLibLayer("Cell " + i, i === 0 ?
+            [{ time: 0, value: [points[0][0], 900] }, { time: 1, value: points[0] }] : [], points[i]));
+    }
+    var gridComp = makeMockComp(layers);
+    var result = lib.createRigCore(gridComp, layers, orderId, loopId, spread);
+    result.steps = [];
+    for (i = 0; i < layers.length; i++) result.steps.push(Number(lib.parseRigLine(layers[i].comment).step));
+    result.data = lib.parseRigLine(result.controller.comment);
+    result.expression = layers[5].property("ADBE Transform Group").property("ADBE Position").expression;
+    return result;
+}
+var plain = gridRig("left", "seq");
+assert.deepStrictEqual(plain.steps.slice().sort(), [0, 1, 2, 3, 4, 5], "without spread every layer has its own step");
+assert(plain.grid === null && plain.data.grid === undefined && plain.data.gaps === undefined);
+var onGrid = gridRig("left", "seq", { grid: "on" });
+assert.deepStrictEqual(onGrid.steps, [0, 1, 2, 0, 1, 2]);
+assert.deepStrictEqual([onGrid.grid.columns, onGrid.grid.rows, onGrid.data.grid], [3, 2, "on"]);
+assert(onGrid.expression.indexOf("p + (2 + 1) * d") >= 0, "Seq waits for the last column, not for six layers");
+near(gridRig("left", "off", { gaps: "grow" }).steps.sort(), [0, 0.2, 0.8, 1.8, 3.2, 5], "Gaps works without Grid");
+assert.deepStrictEqual(gridRig("random", "off", { grid: "on" }).steps.sort(), [0, 1, 2, 3, 4, 5], "Random ignores Grid");
+assert.throws(function () { gridRig("left", "off", { grid: "diagonal" }); }, /valid Cascade grid/);
+assert.throws(function () { gridRig("center", "off", { grid: "y" }); }, /equally far/, "equal distances are refused");
 
 console.log("Cascade smoke checks passed: " + expressionCount + " generated expressions evaluated.");

@@ -11,7 +11,7 @@
 (function cascadeOrderSelfTest() {
     var TEST_NAME = "Cascade Order Self-Test v3";
     var FIXTURE_PREFIX = "__Cascade_Order_SelfTest_";
-    var EXPECTED_TESTS = 13;
+    var EXPECTED_TESTS = 18;
     var FPS = 25;
     var DELAY = 4 / FPS;
     var unattended = !!($.global.AE_SELFTEST && $.global.AE_SELFTEST.unattended);
@@ -295,6 +295,88 @@
             assertSteps(layers, [0, 1, 2], "Left step is wrong.");
             api.updateRig(comp, rig.instanceId, "right", "off", []);
             assertSteps(layers, [2, 1, 0], "Right after Update step is wrong.");
+        });
+
+        // Rows of 3 and 3 cells, 160 x 90 apart, the first layer leading.
+        function gridTargets(comp, prefix) {
+            return addTargets(comp, [[200, 150], [360, 150], [520, 150], [200, 240], [360, 240], [520, 240]], prefix);
+        }
+
+        test("Grid steps by row and column distance and times followers by it", function () {
+            var comp = makeFixture("Grid");
+            var layers = gridTargets(comp, "Grid");
+            animate(layers[0]);
+            var rig = api.createRig(comp, layers, "left", "off", { grid: "on" });
+            assertSteps(layers, [0, 1, 2, 0, 1, 2], "Grid Left step is wrong.");
+            assertTrue(rig.grid.columns === 3 && rig.grid.rows === 2, "The grid was not 3 x 2.");
+            for (var i = 0; i < layers.length; i++) {
+                var value = opacity(layers[i]).valueAtTime(stepOf(layers[i]) * DELAY + 0.5, false);
+                assertTrue(Math.abs(value - 50) < 0.1, layers[i].name + " is not halfway at its step time (got " + value + ").");
+            }
+            api.updateRig(comp, rig.instanceId, "leader", "off", [], { grid: "on" });
+            assertSteps(layers, [0, 1, 2, 1, Math.sqrt(2), Math.sqrt(5)], "Grid Leader step is wrong.");
+            api.updateRig(comp, rig.instanceId, "edges", "off", [], { grid: "x" });
+            assertSteps(layers, [0, 1, 0, 0, 1, 0], "Grid X only step is wrong.");
+            api.updateRig(comp, rig.instanceId, "top", "off", []);
+            assertSteps(layers, [0, 0, 0, 1, 1, 1], "Update without choices dropped the stored Grid.");
+            api.updateRig(comp, rig.instanceId, "left", "off", [], { grid: "off" });
+            assertSteps(layers, [0, 2, 4, 1, 3, 5], "Grid Off did not return to one step per layer.");
+        });
+
+        test("Grid reads the layout, not the moving frame", function () {
+            var comp = makeFixture("Grid_Moving");
+            var layers = gridTargets(comp, "Moving");
+            position(layers[0]).setValueAtTime(0, [200, 500]);
+            position(layers[0]).setValueAtTime(1, [200, 150]);
+            var rig = api.createRig(comp, layers, "top", "off", { grid: "on" });
+            assertSteps(layers, [0, 0, 0, 1, 1, 1], "The leader's start pose bent the grid.");
+            comp.time = 0.4;
+            api.updateRig(comp, rig.instanceId, "top", "off", [], { grid: "on" });
+            assertSteps(layers, [0, 0, 0, 1, 1, 1], "Update read a frame of the running animation.");
+        });
+
+        test("Grid handles uneven rows, equal positions, and a turned parent", function () {
+            var comp = makeFixture("Grid_Uneven");
+            var layers = addTargets(comp, [[0, 0], [100, 4], [200, 0], [50, 90], [150, 90], [150, 90]], "Uneven");
+            var parent = addTarget(comp, "Parent", [480, 200]);
+            rotation(parent).setValue(30);
+            for (var i = 0; i < layers.length; i++) layers[i].setParentWithJump(parent);
+            create(comp, layers, "left");
+            var rig = api.selectionContext(comp).instanceId;
+            api.updateRig(comp, rig, "left", "off", [], { grid: "on" });
+            assertSteps(layers, [0, 1, 2, 0.5, 1.5, 1.5], "Uneven grid step is wrong.");
+        });
+
+        test("Gaps moves the steps between and keeps the total", function () {
+            var comp = makeFixture("Gaps");
+            var layers = addTargets(comp, [[100, 200], [250, 200], [400, 200], [550, 200], [700, 200]], "Gap");
+            animate(layers[0]);
+            var rig = api.createRig(comp, layers, "left", "off", { gaps: "grow" });
+            assertSteps(layers, [0, 0.25, 1, 2.25, 4], "Growing step is wrong.");
+            var value = opacity(layers[3]).valueAtTime(2.25 * DELAY + 0.5, false);
+            assertTrue(Math.abs(value - 50) < 0.1, "A fractional step is not timed exactly (got " + value + ").");
+            api.updateRig(comp, rig.instanceId, "left", "seq", [], { gaps: "shrink" });
+            assertSteps(layers, [0, 1.75, 3, 3.75, 4], "Shrinking step is wrong.");
+            api.updateRig(comp, rig.instanceId, "left", "off", [], { gaps: "ends" });
+            assertSteps(layers, [0, 0.5, 2, 3.5, 4], "Tight ends step is wrong.");
+            api.updateRig(comp, rig.instanceId, "left", "off", [], { gaps: "even" });
+            assertSteps(layers, [0, 1, 2, 3, 4], "Even did not restore equal delays.");
+        });
+
+        test("Equal distances are refused and two layers still work", function () {
+            var comp = makeFixture("Grid_Two");
+            var layers = addTargets(comp, [[100, 200], [300, 200]], "Two");
+            animate(layers[0]);
+            var refused = "";
+            try {
+                api.createRig(comp, layers, "center", "off", { grid: "on" });
+            } catch (error) {
+                refused = error.cascadeShort;
+            }
+            assertTrue(refused === "Nothing to stagger.", "Two equally far layers were not refused.");
+            assertTrue(comp.numLayers === 2 && layers[1].comment === "", "The refusal changed the comp.");
+            api.createRig(comp, layers, "right", "off", { grid: "on", gaps: "ends" });
+            assertSteps(layers, [1, 0], "Two layers on a grid are wrong.");
         });
 
         assertTrue(testsRun === EXPECTED_TESTS, "Expected " + EXPECTED_TESTS + " tests but ran " + testsRun + ".");

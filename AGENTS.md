@@ -30,9 +30,11 @@ canonical source.
 - Use `\uXXXX` escapes for non-ASCII string literals.
 - The self-test sets `$.global.__CASCADE_TEST_FAIL__` to force a rollback; keep
   that hook in `applyPlan`.
+- Grid `off` and Gaps `even` must keep writing the exact rig line, steps, and
+  expressions of rigs made before those menus existed.
 - Keep the `CASCADE_LIBRARY` export list, `version` (`9`), and
-  `createRigCore(comp, layers, orderId, loopId)` (undo-free, restores the
-  selection) stable: `after-effects/motion-mcp` calls them.
+  `createRigCore(comp, layers, orderId, loopId[, spread])` (undo-free,
+  restores the selection) stable: `after-effects/motion-mcp` calls them.
 
 ## Checks
 

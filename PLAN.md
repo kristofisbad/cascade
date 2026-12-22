@@ -3,8 +3,8 @@
 Current plan. Git history holds how it got here.
 
 **Status:** v9 (leader-based Cascade, below) is shipped on `main`, library mode
-included. Both self-tests pass on After Effects 27.0x78 with the JavaScript
-expression engine (36/36 and 13/13, 2026-11-20), and `node tests/cascade_smoke.js`
+included. Both self-tests pass on After Effects 2026 with the JavaScript
+expression engine (37/37 and 18/18, 2026-12-22), and `node tests/cascade_smoke.js`
 passes. v8 is in Git history for older projects.
 
 ## Leader-based Cascade (v9)
@@ -27,9 +27,9 @@ single source, so editing them updates every layer.
 
 1. Animate one layer with any properties and easing.
 2. Select it together with the other layers.
-3. Choose **From** and **Loop** and click **Create**.
+3. Choose **From**, **Grid**, **Gaps**, and **Loop** and click **Create**.
 4. Adjust **Delay** live on `Cascade Controls`.
-5. Key a new property on the leader, change From or Loop, or select the rig
+5. Key a new property on the leader, change a menu, or select the rig
    plus new layers, then click **Update**.
 6. **Bake** to ordinary keys, or **Remove** to get the original layers back.
 
@@ -37,6 +37,8 @@ single source, so editing them updates every layer.
 
 ```
 From  [ Center      ▾ ]
+Grid  [ Off         ▾ ]
+Gaps  [ Even        ▾ ]
 Loop  [ Off         ▾ ]
 
 [        Create        ]      ← Update when one rig is selected
@@ -68,6 +70,40 @@ stored as stable IDs.
   from it.
 - `Random` is generated once and kept across Update.
 - 3D layers sort by their comp-space X/Y. Depth order is out of scope.
+
+### Grid
+
+`Off` (default), `On`, `X only`, `Y only`, stored as `off`, `on`, `x`, `y`.
+Off is the one-step-per-layer order above. The others give layers the same
+distance from the start the same step, so whole columns, rows, or rings start
+together. `Random` always uses Off.
+
+- Left, Right, Top, and Bottom step by column or row. Center, Edges, and
+  Leader step by straight-line distance in cells, or by columns (`X only`) or
+  rows (`Y only`). One cell is one step in both directions, whatever its
+  shape. The nearest layer is step 0.
+- **Rows and columns are found from the layers' places**, never asked for.
+  Centers closer than a quarter of the usual neighbour distance share a line.
+  A short row shifted sideways keeps its fraction of a cell. Layers at one
+  place share a step.
+- Places are read at the layout pose without this rig's own expressions (not
+  at the current time, unlike the plain orders), so Update finds the same
+  grid. The leader's other end and the anchors instead of the content centers
+  are tried too; the reading that keeps the most layers apart on the fewest
+  lines wins.
+- Layers that share a parent are read in that parent's space; X and Y only.
+- When every layer would start together, Create and Update refuse with
+  `Nothing to stagger.` and change nothing.
+- The result's tooltip names the grid: `Grid: 4 columns, 3 rows.`
+
+### Gaps
+
+`Even` (default), `Growing`, `Shrinking`, `Tight ends`, stored as `even`,
+`grow`, `shrink`, `ends`. A quadratic ease on `step ÷ last step`, so only the
+steps between the first and last layer move. It works with and without Grid.
+
+The distance and ease formulas follow anime.js's `stagger` (MIT, © 2025 Julian
+Garnier, credited in the source); the grid detection is Cascade's own.
 
 ### Timing
 
@@ -156,7 +192,7 @@ again, and that property is reported as skipped.
 - Every member, the leader included, gets one `Cascade Link` Layer Control.
 - Followers get one owned expression per wired property. The leader gets
   owned expressions only when Loop is on.
-- Steps, order, Loop, IDs, and copy kinds live in comments and
+- Steps, order, Grid, Gaps, Loop, IDs, and copy kinds live in comments and
   expression literals, never in controls.
 - Every expression falls back to the property's own `value` on any error,
   missing control, or missing leader. A rig can stop working, but it never
@@ -181,7 +217,7 @@ again, and that property is reported as skipped.
   selected layer that has keyframes, or the first-clicked one when several
   do. Create is atomic, one undo step, and reports wired and skipped counts.
 - **Update** rescans the leader, wires newly keyed properties, unwires
-  properties that lost their keys, applies From and Loop, re-detects the layout pose, and adds selected
+  properties that lost their keys, applies From, Grid, Gaps, and Loop, re-detects the layout pose, and adds selected
   layers that are not members yet. It keeps Delay, Delay keys, native keys,
   and user content. It refuses ambiguous or edited links and duplicates.
 - **Bake** covers the work area with reduced keys after one confirmation
@@ -208,10 +244,12 @@ mutation.
   `version` (`9`), `createRigCore`, and read-only rig helpers (`validateRig`,
   `findController`, `findControllers`, `findRigMembers`, `parseRigLine`,
   `layerRigId`, `expressionOwnedBy`).
-- `createRigCore(comp, layers, orderId, loopId)` does Create's validation,
+- `createRigCore(comp, layers, orderId, loopId, spread)` does Create's validation,
   planning, journal, and rollback, opens no undo group, and restores the
   selection in its original order. It returns `{ instanceId, controller,
-  leader, layers, count, wired, skipped, startAtLayout }`.
+  leader, layers, count, wired, skipped, startAtLayout, grid }`. `spread` is
+  optional, `{ grid, gaps }` with the stored IDs; without it the result is the
+  plain order. `grid` is `null` unless a grid was used.
 - The panel's Create wraps `createRig` in the `Create Cascade` undo group and
   selects the controller. Update, Bake, and Remove are panel-only.
 - `after-effects/motion-mcp` pins this API (`cascade.create`, pinned to
@@ -222,7 +260,7 @@ mutation.
 ### Status messages
 
 Context: `Open a comp.` · `Select 2+ layers.` · `Animate one layer first.` ·
-`No supported properties.` · `6 layers ready.` · `6 layers.` (rig selected) ·
+`No supported properties.` · `Nothing to stagger.` · `6 layers ready.` · `6 layers.` (rig selected) ·
 `Select one Cascade.` · `Rig is incomplete.` · `Old Cascade found.`
 
 Results: `6 layers created.` · `6 layers updated.` · `6 layers baked.` ·
@@ -244,7 +282,8 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 - `tests/Cascade-SelfTest.jsx` covers the effect list below, shapes, 3D,
   separated Position, all loop modes, layout-pose detection, forced
   rollback, Bake, Remove, and the panel at two widths.
-- `tests/Cascade-Order-SelfTest.jsx` covers every From order and its timing.
+- `tests/Cascade-Order-SelfTest.jsx` covers every From order and its timing,
+  Grid, and Gaps.
 - Still manual: that each action is one undo step (a script cannot trigger
   Undo), and real mouse clicks in a docked panel.
 

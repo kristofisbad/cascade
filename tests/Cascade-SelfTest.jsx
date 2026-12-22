@@ -871,6 +871,17 @@
             ui.loopDropdown.selection = 1;
             ui.actionButton.notify("onClick");
             assertTrue(ui.statusCounts.text === "3 layers updated.", "Update result: " + ui.statusCounts.text);
+            ui.orderDropdown.selection = 0;
+            ui.gridDropdown.selection = 1;
+            ui.gapsDropdown.selection = 2;
+            ui.actionButton.notify("onClick");
+            assertTrue(ui.statusCounts.text === "3 layers updated.", "Grid result: " + ui.statusCounts.text);
+            assertTrue(ui.statusCounts.helpTip.indexOf("Grid: 3 columns, 1 row.") >= 0, "Tooltip: " + ui.statusCounts.helpTip);
+            var second = new Window("palette", "Cascade Panel Test");
+            var reopened = api.buildPanel(second);
+            assertTrue(reopened.gridDropdown.selection.text === "On" && reopened.gapsDropdown.selection.text === "Shrinking",
+                "Selecting the rig did not show its Grid and Gaps.");
+            second.close();
             ui.removeButton.notify("onClick");
             assertTrue(ui.statusLeader.text === "3 layers removed.", "Remove result: " + ui.statusLeader.text);
             assertTrue(comp.numLayers === 3, "Remove left the controller.");
@@ -888,6 +899,9 @@
                 var win = new Window("palette", "Cascade Panel Test", undefined, { resizeable: true });
                 var ui = api.buildPanel(win);
                 ui.refresh();
+                // The longest labels show truncation.
+                ui.gridDropdown.selection = 2;
+                ui.gapsDropdown.selection = 3;
                 win.layout.layout(true);
                 // Resize the way a docked panel does.
                 win.size = [widths[i], win.size.height];
