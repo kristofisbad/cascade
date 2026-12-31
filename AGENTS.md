@@ -38,6 +38,10 @@ canonical source.
 
 ## Checks
 
+The `run-ae-selftest.mjs` and `sync-installed.mjs` commands below need AE on the
+same machine; from the dev server the owner runs `ae-tests.cmd cascade` and
+`ae-update.cmd` on the PC instead.
+
 Checks follow the `Plain JSX tool loop` in the shared `ae-extendscript-wsl`
 skill. Syntax-check a `.js` copy of all four JSX files after every change,
 along with `node tests/cascade_smoke.js`. Host verification runs both
