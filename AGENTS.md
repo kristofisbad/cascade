@@ -8,7 +8,7 @@ canonical source.
   `tests/Cascade-SelfTest.jsx`: comprehensive in-app test.
   `tests/Cascade-Order-SelfTest.jsx`: focused in-app order test.
   `tests/Cascade-Bench.jsx`: expression timing for 10, 50, and 100 followers,
-  run through `run-ae-selftest.mjs --timeout 600` like a self-test.
+  run with `ae-pc test cascade --timeout 600 tests/Cascade-Bench.jsx`.
 - `README.md` is concise user documentation; `PLAN.md` records the product
   contract and acceptance criteria.
 
@@ -38,19 +38,14 @@ canonical source.
 
 ## Checks
 
-The `run-ae-selftest.mjs` and `sync-installed.mjs` commands below need AE on the
-same machine; from the dev server the owner runs `ae-tests.cmd cascade` and
-`ae-update.cmd` on the PC instead.
-
 Checks follow the `Plain JSX tool loop` in the shared `ae-extendscript-wsl`
 skill. Syntax-check a `.js` copy of all four JSX files after every change,
 along with `node tests/cascade_smoke.js`. Host verification runs both
-self-tests (the runner exits 3 while another run holds the session lease: wait,
-never remove another run's lease):
+self-tests with `ae-pc`, which runs them on the After Effects PC (exit 3: a job
+or the session lease is busy, so wait and never remove another run's lease;
+exit 4: After Effects is open, so ask the owner to close it):
 
-`node .claude/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
+`ae-pc test cascade --shots /tmp/cascade-shots tests/Cascade-SelfTest.jsx tests/Cascade-Order-SelfTest.jsx`
 
-The `.githooks/post-commit` and `.githooks/post-merge` hooks install
-`Cascade.jsx` into the AE 2026 ScriptUI Panels folder on every commit to `main`
-and on pull (see `ae-install.json`); by hand:
-`node .claude/skills/ae-extendscript-wsl/scripts/sync-installed.mjs .`
+To install, commit and push to `main`, then run `ae-pc update cascade` (it puts
+`Cascade.jsx` into the ScriptUI Panels folder, see `ae-install.json`).

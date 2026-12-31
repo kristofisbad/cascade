@@ -3,7 +3,7 @@
 /*
  * Focused Cascade spatial-ordering self-test.
  *
- * Run from File > Scripts > Run Script File, or unattended from WSL with the
+ * Run from File > Scripts > Run Script File, or unattended with the
  * ae-extendscript-wsl runner (AE_SELFTEST). Passing fixtures are removed.
  * Failed fixtures remain inside one clearly named project folder.
  */
