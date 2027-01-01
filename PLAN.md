@@ -312,6 +312,11 @@ order, shape and mask paths, Source Text, Time Remap, a `Bounce` loop, a
 
 ### Open items
 
+Approved by the owner on 2026-12-20, not built yet:
+
+- Copy the ease between keyframes from one property to another.
+- Bake a spring or overshoot to plain keyframes.
+
 To verify in AE:
 
 - From real use: whether proportional Scale/Opacity and additive Position feel
